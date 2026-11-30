@@ -14,7 +14,9 @@ locator: the origin URL with an optional `?ref=BRANCH` selector naming the
 branch the tracker lives on. Without a selector, the remote's default
 branch is used. The CLI provisions and reuses one durable clone per
 locator automatically; do not clone per workspace or session. Use the
-project's exact canonical URL spelling, without credentials. An existing
+project's exact canonical URL spelling, without credentials, even where
+this machine reaches the forge over a different transport; git's
+`url.<base>.insteadOf` handles that. An existing
 clone can be selected with `-C DIR`, which disables URL discovery.
 Inside a tracker, commands use that tracker directly.
 

@@ -69,6 +69,24 @@ moving it with its `.git`, not by replacing it: retain its actor, unpublished wo
 and clone-local configuration, and review relative checkout paths. Update explicit
 path users after a move.
 
+Transport is a per-machine choice that leaves the spelling alone. When some
+machines reach a forge over SSH and others over HTTPS (say, desktops with SSH
+keys and agent hosts with an HTTPS token), every machine uses the same
+canonical spelling and each machine's own git configuration picks the
+transport with `url.<base>.insteadOf`. For example, a machine that should use
+SSH for an HTTPS canonical spelling sets:
+
+```
+[url "git@forge.example:"]
+    insteadOf = https://forge.example/
+```
+
+Git applies the rewrite when it fetches or pushes; the locator, the clone key
+and the clone's stored `remote.origin.url` keep the unrewritten spelling, so
+both kinds of machine share one identity. Prefer the HTTPS web URL as the
+canonical spelling: it also works as a link, and an SSH machine needs only
+the rewrite above. The CLI does not check which form a locator uses.
+
 The CLI serializes the existence check and clone on an exclusive lock of the
 parent directory itself. This leaves no registry or lock file outside a clone.
 It checks the work-tree root, tracker configuration and exact clone-local origin

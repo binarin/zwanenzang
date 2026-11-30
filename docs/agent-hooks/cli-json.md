@@ -97,7 +97,9 @@ included, without a trailing newline. A locator without a selector keeps
 hashing its plain URL bytes, as storage written before selectors did.
 Different locator spellings are distinct; no normalization or git rewrite
 is used to compute identity, so different selected branches never share a
-clone. Use a canonical URL without credentials. Local origins must be
+clone. Use a canonical URL without credentials; when machines differ in
+transport (SSH or HTTPS), keep that one spelling everywhere and let each
+machine's git `url.<base>.insteadOf` choose the transport. Local origins must be
 absolute paths or `file://` URLs. Storage must be absolute; missing HOME
 and XDG_DATA_HOME, or relative data-home values, are `invalid-argument`.
 
