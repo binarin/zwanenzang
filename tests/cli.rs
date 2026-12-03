@@ -192,7 +192,15 @@ fn commands_outside_a_tracker_fail() {
     let d = disposable_dir();
     // Otherwise the binary would open, and `create` write, that tracker.
     assert_eq!(tracker_above(d.path()), None, "a tracker encloses {d:?}");
-    err(d.path(), &["list"], "not-a-tracker");
+    let e = err(d.path(), &["list"], "not-a-tracker");
+    let message = e["error"]["message"].as_str().unwrap();
+    assert!(
+        message.ends_with(
+            "or any parent directory: name the tracker with -C TRACKER_DIR or \
+             --tracker-url URL instead of changing directory"
+        ),
+        "{message}"
+    );
     err(d.path(), &["create", "x"], "not-a-tracker");
 }
 
@@ -1349,11 +1357,15 @@ fn identity_comes_from_the_flag_then_the_clone_default_else_refused() {
     let refused = run_actor(p, None, &["create", "nobody"]);
     assert_eq!(refused.code, 1);
     assert_eq!(refused.json["error"]["code"], "actor-required");
-    assert!(
-        refused.json["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("zwanenzang.defaultActor")
+    // The message carries the commands that fix it.
+    assert_eq!(
+        refused.json["error"]["message"],
+        format!(
+            "this write names no actor: rerun with --actor-name NAME, NAME one of: \
+             tester, agent; or set this clone's default with \
+             `git -C {} config zwanenzang.defaultActor NAME`",
+            p.canonicalize().unwrap().display()
+        )
     );
     let unknown = run_actor(p, Some("stranger"), &["create", "nobody"]);
     assert_eq!(unknown.json["error"]["code"], "unknown-actor");

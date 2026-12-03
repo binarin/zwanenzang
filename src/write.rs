@@ -471,7 +471,7 @@ impl Tracker {
             return Ok((w, Vec::new()));
         }
         if identity.is_none() {
-            return Err(Error::ActorRequired);
+            return Err(Error::ActorRequired(self.actor_required_message(repo)));
         }
         let files = before_append(&events)?;
 
@@ -506,6 +506,20 @@ impl Tracker {
             pairing_warnings,
         };
         Ok((w, files))
+    }
+
+    /// Why a write without an identity is refused, with the commands that
+    /// fix it.
+    fn actor_required_message(&self, repo: &Repo) -> String {
+        let names = match &self.config.actors {
+            Some(list) if !list.is_empty() => format!(", NAME one of: {}", list.join(", ")),
+            _ => String::new(),
+        };
+        format!(
+            "this write names no actor: rerun with --actor-name NAME{names}; or set this \
+             clone's default with `git -C {} config {DEFAULT_ACTOR_KEY} NAME`",
+            repo.root.display()
+        )
     }
 
     /// The identity a write names: `flag`, else the clone's
