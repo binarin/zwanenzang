@@ -183,7 +183,9 @@ mod tests {
             ] {
                 // `AGENTS.md` may be mentioned in the contract as where a
                 // project pastes its bootstrap, never as a link.
-                if *name == "cli-json" && matches!(bad, "AGENTS.md" | "docs/") {
+                if (*name == "cli-json" || name.starts_with("cli-json/"))
+                    && matches!(bad, "AGENTS.md" | "docs/")
+                {
                     continue;
                 }
                 assert!(!text.contains(bad), "{name} contains {bad:?}");
