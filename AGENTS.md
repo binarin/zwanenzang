@@ -40,9 +40,7 @@ This project's tracker is `zwanenzang-tracker` on the forge
 it, including statuses, workflow tags, the `brief` handoff and how to advance
 a ticket, is in [docs/agent-hooks](docs/agent-hooks/overview.md), the same
 text `zz agent-hooks show-document overview` prints; this project adds
-nothing to it. An agent orchestrating a batch run of implementer and
-reviewer agents over its tickets follows `docs/batch-ticket-run.md` in that
-tracker repository.
+nothing to it.
 
 Private ticket details and handoffs stay in the private tracker, never in
 this repository.
