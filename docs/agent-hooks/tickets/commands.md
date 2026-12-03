@@ -16,8 +16,8 @@ Without `--brief` or `--summary` it prints full tickets, as `show` does.
 and history, for one JSON request on stdin; see
 `zz agent-hooks show-document cli-json/read`.
 
-Status and kind names, and the repository aliases that `branch` and `mr`
-take, are in the clone's `zwanenzang.toml`.
+Kind names, and the repository aliases that `branch` and `mr` take, are
+in the clone's `zwanenzang.toml`; statuses are fixed in the CLI.
 
 ## Writing
 
@@ -59,9 +59,8 @@ by itself, not even `done`.
 Record links with these commands, not in comment text. `depend T P`
 records that T cannot be finished without P; use it only then. For any
 other connection use `relate T U`, which has no direction. Both take
-`--remove`. A dependency never vetoes a status change. Self-edges and
-local cycles are refused (`dependency-cycle`); cycles formed concurrently
-survive sync and `lint` reports them.
+`--remove`. Self-edges and local cycles are refused (`dependency-cycle`);
+cycles formed concurrently survive sync and `lint` reports them.
 
 A ticket tagged `PROJ` is a project; its subtree (children, their
 children and so on) is its work. While any of them is unfinished (not

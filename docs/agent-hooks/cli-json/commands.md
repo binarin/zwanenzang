@@ -15,8 +15,8 @@ Documents may hold headings. `doc set` reads the new text from `--file` or
 stdin.
 
 `doc get --text` prints the current version's text as it is, with no JSON
-around it and nothing added. A refused `doc get --text` still prints the
-JSON error on stdout and exits 1.
+around it and nothing added, even with `--brief`. A refused `doc get
+--text` still prints the JSON error on stdout and exits 1.
 
 `show --comments N` keeps only the latest `N` comments in the output, and
 `--comments all` every one. Without the flag `show` prints all comments,

@@ -93,7 +93,6 @@ autostash, hooks, fsmonitor and submodule recursion, and never resets or stashes
 work. Safety checks are optimistic; human branch changes and edits should
 be serialized with sync.
 
-
 ## Brief form
 
 `sync --brief` prints only what needs attention or is new, each key only
