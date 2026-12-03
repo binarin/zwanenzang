@@ -54,7 +54,10 @@ Wherever a command takes a ticket it accepts:
   leading zeros do not matter, so `zz-0042` is the same ticket.
 
 An unknown reference fails with `unknown-ticket`, an ambiguous prefix with
-`ambiguous-ticket`. Tombstoned tickets still resolve, so `show` works on
+`ambiguous-ticket`. When the unknown reference is followed by a ticket
+number on the command line, as in `zz doc get brief ZZ-42`, the message
+names the command with the number in its place: `zz doc get ZZ-42 brief`.
+Tombstoned tickets still resolve, so `show` works on
 them; any change to them fails with `tombstoned`.
 
 ## Commands

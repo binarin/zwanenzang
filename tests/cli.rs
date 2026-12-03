@@ -214,6 +214,36 @@ fn a_ticket_where_a_subcommand_belongs_gets_the_command_it_meant() {
 }
 
 #[test]
+fn a_ticket_after_its_argument_gets_the_command_it_meant() {
+    let d = tracker();
+    let p = d.path();
+    ok(p, &["create", "A"]);
+    let prefix = format!("`zz -C {} --actor-name {TESTER}", p.display());
+    for (args, tip) in [
+        (&["doc", "get", "brief", "ZZ-1"][..], "doc get ZZ-1 brief`"),
+        (&["tag", "needs_human", "ZZ-1"], "tag ZZ-1 needs_human`"),
+        (
+            &["branch", "code", "zz-1-x", "ZZ-1"],
+            "branch ZZ-1 code zz-1-x`",
+        ),
+    ] {
+        let e = err(p, args, "unknown-ticket");
+        let message = e["error"]["message"].as_str().unwrap();
+        assert!(
+            message.ends_with(&format!(": the ticket comes first: {prefix} {tip}")),
+            "{args:?}: {message}"
+        );
+    }
+    // An unknown ticket number, or no ticket number after the reference,
+    // keeps the plain message.
+    for args in [&["tag", "ZZ-9", "x"][..], &["tag", "x", "y"]] {
+        let e = err(p, args, "unknown-ticket");
+        let message = e["error"]["message"].as_str().unwrap();
+        assert!(!message.contains("comes first"), "{args:?}: {message}");
+    }
+}
+
+#[test]
 fn commands_outside_a_tracker_fail() {
     let d = disposable_dir();
     // Otherwise the binary would open, and `create` write, that tracker.

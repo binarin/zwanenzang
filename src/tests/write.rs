@@ -918,7 +918,7 @@ fn run_cli(t: &Tracker, clock: &mut FixedClock, args: &[&str]) -> serde_json::Va
         .into_iter()
         .chain(args.iter().copied());
     let cli = crate::cli::Cli::try_parse_from(argv).unwrap();
-    let (out, code) = crate::cli::run(cli, clock, &mut std::io::empty());
+    let (out, code) = crate::cli::run(cli, &[], clock, &mut std::io::empty());
     assert_eq!(code, 0, "{out}");
     out
 }

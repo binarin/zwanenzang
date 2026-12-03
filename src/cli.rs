@@ -343,13 +343,13 @@ pub enum DocCommand {
 /// Parses arguments, runs the command, prints its JSON and returns the exit
 /// code.
 pub fn main() -> i32 {
+    let args: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
         Err(mut e) => {
-            let args: Vec<String> = std::env::args_os()
-                .skip(1)
-                .map(|a| a.to_string_lossy().into_owned())
-                .collect();
             if let Some(tip) = misplaced_ticket_tip(&e, &args) {
                 e.insert(
                     ContextKind::Suggested,
@@ -377,7 +377,7 @@ pub fn main() -> i32 {
             command: DocCommand::Get { text: true, .. }
         }
     );
-    let (value, code) = run(cli, &mut SystemClock, &mut std::io::stdin());
+    let (value, code) = run(cli, &args, &mut SystemClock, &mut std::io::stdin());
     if let (true, 0, Value::String(text)) = (raw_text, code, &value) {
         print!("{text}");
         return code;
@@ -448,6 +448,42 @@ fn misplaced_ticket_tip(e: &clap::Error, args: &[String]) -> Option<String> {
             _ => return None,
         },
     };
+    let words: Vec<&str> = options
+        .into_iter()
+        .chain(path)
+        .chain([sub, word.as_str()])
+        .chain(rest.iter().copied())
+        .collect();
+    Some(format!(
+        "the ticket comes after the subcommand: `{}`",
+        command_line(&words)
+    ))
+}
+
+/// For an unknown ticket reference that is not a ticket number, followed by
+/// an argument that is, as in `zz doc get brief ZZ-42`: the command with
+/// that number moved to the reference's place. Words right after an option
+/// are skipped on both sides, since they may be its value. `args` are the
+/// arguments without the program name.
+fn swapped_ticket_tip(reference: &str, args: &[String]) -> Option<String> {
+    if looks_like_ticket_number(reference) {
+        return None;
+    }
+    let after_option = |i: usize| i > 0 && args[i - 1].starts_with('-');
+    let at = (0..args.len()).find(|&i| args[i] == reference && !after_option(i))?;
+    let from =
+        (at + 1..args.len()).find(|&i| looks_like_ticket_number(&args[i]) && !after_option(i))?;
+    let mut words: Vec<&str> = args.iter().map(String::as_str).collect();
+    let ticket = words.remove(from);
+    words.insert(at, ticket);
+    Some(format!(
+        "the ticket comes first: `{}`",
+        command_line(&words)
+    ))
+}
+
+/// `zz` followed by `words`, each quoted for a POSIX shell when it needs it.
+fn command_line(words: &[&str]) -> String {
     let quote = |a: &str| {
         if !a.is_empty()
             && a.chars()
@@ -458,18 +494,12 @@ fn misplaced_ticket_tip(e: &clap::Error, args: &[String]) -> Option<String> {
             format!("'{}'", a.replace('\'', r"'\''"))
         }
     };
-    let words: Vec<String> = ["zz"]
+    ["zz"]
         .into_iter()
-        .chain(options)
-        .chain(path)
-        .chain([sub, word.as_str()])
-        .chain(rest.iter().copied())
+        .chain(words.iter().copied())
         .map(quote)
-        .collect();
-    Some(format!(
-        "the ticket comes after the subcommand: `{}`",
-        words.join(" ")
-    ))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Runs an `agent-hooks` command: the text for stdout, or a message for
@@ -488,13 +518,20 @@ pub fn agent_hooks(cli: &Cli, command: &AgentHooksCommand) -> std::result::Resul
 }
 
 /// Runs a parsed command. Returns the JSON to print and the exit code.
-pub fn run(cli: Cli, clock: &mut dyn Clock, stdin: &mut dyn Read) -> (Value, i32) {
+/// `args` are the arguments it was parsed from, without the program name;
+/// they serve only to suggest a fix for an unknown ticket.
+pub fn run(cli: Cli, args: &[String], clock: &mut dyn Clock, stdin: &mut dyn Read) -> (Value, i32) {
     match dispatch(cli, clock, stdin) {
         Ok(r) => r,
-        Err(e) => (
-            json!({"error": {"code": e.code(), "message": e.to_string()}}),
-            1,
-        ),
+        Err(e) => {
+            let mut message = e.to_string();
+            if let Error::UnknownTicket(reference) = &e
+                && let Some(tip) = swapped_ticket_tip(reference, args)
+            {
+                message = format!("{message}: {tip}");
+            }
+            (json!({"error": {"code": e.code(), "message": message}}), 1)
+        }
     }
 }
 
