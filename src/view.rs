@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 use crate::error::{Error, Result};
 use crate::replay::Replay;
-use crate::state::{Document, EventRef, Ticket};
+use crate::state::{Comment, Document, EventRef, Ticket};
 use crate::store::Tracker;
 use crate::ulid::{Ulid, is_prefix_text};
 
@@ -30,6 +30,37 @@ pub fn short_ids(ids: impl IntoIterator<Item = Ulid>) -> BTreeMap<Ulid, String> 
         out.insert(id, sorted[i][..need.min(26)].to_string());
     }
     out
+}
+
+/// Which of a ticket's comments a view shows: the latest few, or all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Comments {
+    Last(usize),
+    All,
+}
+
+impl Comments {
+    /// The selected comments, oldest first.
+    pub fn last(self, comments: &[Comment]) -> &[Comment] {
+        match self {
+            Comments::All => comments,
+            Comments::Last(n) => &comments[comments.len().saturating_sub(n)..],
+        }
+    }
+}
+
+impl std::str::FromStr for Comments {
+    type Err = String;
+
+    /// `all` or a count.
+    fn from_str(s: &str) -> std::result::Result<Comments, String> {
+        if s.eq_ignore_ascii_case("all") {
+            return Ok(Comments::All);
+        }
+        s.parse()
+            .map(Comments::Last)
+            .map_err(|_| format!("expected a count or `all`, not {s:?}"))
+    }
 }
 
 pub struct View<'a> {
@@ -133,6 +164,47 @@ impl<'a> View<'a> {
         })
     }
 
+    /// The live tickets whose parent is `t`, in id order.
+    fn children(&self, t: &Ticket) -> Vec<Ulid> {
+        let mut children: Vec<Ulid> = self
+            .replay
+            .state
+            .tickets
+            .values()
+            .filter(|c| c.parent == Some(t.id) && !c.tombstoned)
+            .map(|c| c.id)
+            .collect();
+        children.sort();
+        children
+    }
+
+    /// The tickets that depend on `t`.
+    fn blocks(&self, t: &Ticket) -> Vec<Ulid> {
+        self.replay
+            .state
+            .tickets
+            .values()
+            .filter(|other| other.depends_on.contains(&t.id))
+            .map(|other| other.id)
+            .collect()
+    }
+
+    /// The display name of the ticket `id`; its full id when unknown.
+    fn display_id(&self, id: Ulid) -> String {
+        match self.replay.state.tickets.get(&id) {
+            Some(t) => self.display(t),
+            None => id.to_canonical(),
+        }
+    }
+
+    fn comment_text(&self, c: &Comment) -> Option<String> {
+        match (&c.text, &c.blob) {
+            (Some(text), _) => Some(text.clone()),
+            (None, Some(b)) => self.tracker.get_blob(b).ok(),
+            (None, None) => None,
+        }
+    }
+
     fn live(&self, id: &Ulid) -> bool {
         self.replay
             .state
@@ -155,9 +227,7 @@ impl<'a> View<'a> {
             "parent": t.parent,
             "tags": t.tags,
             "depends_on": t.depends_on,
-            "blocks": self.replay.state.tickets.values()
-                .filter(|other| other.depends_on.contains(&t.id))
-                .map(|other| other.id).collect::<Vec<_>>(),
+            "blocks": self.blocks(t),
             "archived": t.archived,
             "tombstoned": t.tombstoned,
             "last_event": t.last_event,
@@ -184,16 +254,14 @@ impl<'a> View<'a> {
         })
     }
 
+    /// The full ticket.
     pub fn ticket(&self, t: &Ticket) -> Value {
-        let mut children: Vec<Ulid> = self
-            .replay
-            .state
-            .tickets
-            .values()
-            .filter(|c| c.parent == Some(t.id) && !c.tombstoned)
-            .map(|c| c.id)
-            .collect();
-        children.sort();
+        self.ticket_with_comments(t, Comments::All)
+    }
+
+    /// The full ticket, with only the comments `comments` selects.
+    pub fn ticket_with_comments(&self, t: &Ticket, comments: Comments) -> Value {
+        let children = self.children(t);
         let related: Vec<&Ulid> = t.related.iter().filter(|r| self.live(r)).collect();
         let branches: Vec<Value> = t
             .branches
@@ -210,21 +278,16 @@ impl<'a> View<'a> {
             .iter()
             .map(|(n, d)| (n, self.document(d)))
             .collect();
-        let comments: Vec<Value> = t
-            .comments
+        let comments: Vec<Value> = comments
+            .last(&t.comments)
             .iter()
             .map(|c| {
-                let text = match (&c.text, &c.blob) {
-                    (Some(text), _) => Some(text.clone()),
-                    (None, Some(b)) => self.tracker.get_blob(b).ok(),
-                    (None, None) => None,
-                };
                 json!({
                     "id": c.id,
                     "actor": c.actor,
                     "identity": self.identity(c.actor, c.identity.as_deref()),
                     "ts": c.ts,
-                    "text": text,
+                    "text": self.comment_text(c),
                     "blob": c.blob,
                     "link": c.link,
                 })
@@ -239,6 +302,90 @@ impl<'a> View<'a> {
         obj.insert("created".into(), self.event_ref(&t.created));
         obj.insert("documents".into(), json!(documents));
         obj.insert("comments".into(), json!(comments));
+        v
+    }
+    /// The `--brief` summary: what an agent reads in a list.
+    pub fn brief_summary(&self, t: &Ticket) -> Value {
+        let mut v = json!({
+            "display": self.display(t),
+            "status": t.status,
+            "kind": t.kind,
+            "priority": t.priority,
+            "tags": t.tags,
+            "title": t.title,
+        });
+        let obj = v.as_object_mut().expect("an object");
+        if let Some(p) = t.parent {
+            obj.insert("parent".into(), json!(self.display_id(p)));
+        }
+        v
+    }
+
+    /// The `--brief` ticket: the brief summary, the schedule, relations as
+    /// display names, documents as their current versions and the
+    /// comments `comments` selects, with their count. Empty or unset
+    /// fields beyond the summary's are left out.
+    pub fn brief_ticket(&self, t: &Ticket, comments: Comments) -> Value {
+        let mut v = self.brief_summary(t);
+        let obj = v.as_object_mut().expect("an object");
+        if let Some(s) = &t.scheduled {
+            obj.insert("scheduled".into(), json!(s));
+        }
+        let related: Vec<Ulid> = t.related.iter().filter(|r| self.live(r)).copied().collect();
+        let depends_on: Vec<Ulid> = t.depends_on.iter().copied().collect();
+        for (name, ids) in [
+            ("children", self.children(t)),
+            ("related", related),
+            ("depends_on", depends_on),
+            ("blocks", self.blocks(t)),
+        ] {
+            if !ids.is_empty() {
+                let refs: Vec<String> = ids.into_iter().map(|id| self.display_id(id)).collect();
+                obj.insert(name.into(), json!(refs));
+            }
+        }
+        if !t.branches.is_empty() {
+            let branches: Vec<Value> = t
+                .branches
+                .iter()
+                .map(|(repo, name)| json!({"repo": repo, "name": name}))
+                .collect();
+            obj.insert("branches".into(), json!(branches));
+        }
+        if !t.mrs.is_empty() {
+            let mrs: Vec<Value> = t
+                .mrs
+                .iter()
+                .map(|(repo, url)| json!({"repo": repo, "url": url}))
+                .collect();
+            obj.insert("mrs".into(), json!(mrs));
+        }
+        if !t.documents.is_empty() {
+            let documents: BTreeMap<&String, Option<Ulid>> =
+                t.documents.iter().map(|(n, d)| (n, d.current)).collect();
+            obj.insert("documents".into(), json!(documents));
+        }
+        if !t.comments.is_empty() {
+            let last: Vec<Value> = comments
+                .last(&t.comments)
+                .iter()
+                .map(|c| {
+                    let mut v = json!({
+                        "identity": self.identity(c.actor, c.identity.as_deref()),
+                        "ts": c.ts,
+                        "text": self.comment_text(c),
+                    });
+                    if let Some(link) = &c.link {
+                        v["link"] = json!(link);
+                    }
+                    v
+                })
+                .collect();
+            obj.insert(
+                "comments".into(),
+                json!({"count": t.comments.len(), "last": last}),
+            );
+        }
         v
     }
 }

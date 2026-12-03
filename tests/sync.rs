@@ -410,6 +410,45 @@ fn offline_writes_wait_for_their_numbers() {
 }
 
 #[test]
+fn brief_sync_reports_only_errors_new_numbers_and_checkout_problems() {
+    let net = Net::new();
+    let a = net.path("a");
+    net.offline(&a, true);
+    let off = id(&ok(&a, &["create", "Written offline"]));
+    let o = run_in(&a, &["--brief", "sync"], "");
+    assert_eq!(o.code, 1);
+    assert_eq!(
+        o.json["sync"]["error"]["code"], "fetch-failed",
+        "{}",
+        o.json
+    );
+    assert_eq!(o.json["sync"].as_object().unwrap().len(), 1, "{}", o.json);
+
+    net.offline(&a, false);
+    assert_eq!(
+        ok(&a, &["sync", "--brief"]),
+        json!({"sync": {"numbered": [{"display": "ZZ-1", "id": off}]}})
+    );
+    assert_eq!(ok(&a, &["sync", "--brief"]), json!({"sync": {}}));
+
+    // A checkout that was updated is not reported; one that was not is.
+    let human = net.clone_as("human");
+    configure_checkout(&a, &human);
+    let b = net.clone_as("b");
+    ok(&b, &["create", "Elsewhere"]);
+    assert_eq!(ok(&a, &["sync", "--brief"]), json!({"sync": {}}));
+    assert_eq!(head(&human), head(&a));
+    let plain = net.path("plain");
+    std::fs::create_dir(&plain).unwrap();
+    configure_checkout(&a, &plain);
+    let out = ok(&a, &["sync", "--brief"]);
+    let skipped = &out["sync"]["checkouts"]["skipped"];
+    assert_eq!(skipped.as_array().unwrap().len(), 1, "{out}");
+    assert_eq!(skipped[0]["reason"], "not-a-repository", "{out}");
+    assert_eq!(out["sync"].as_object().unwrap().len(), 1, "{out}");
+}
+
+#[test]
 fn a_failed_push_takes_its_numbers_back() {
     let net = Net::new();
     let a = net.path("a");

@@ -497,6 +497,139 @@ fn comments_with_heading_lines_are_refused_every_way_they_are_given() {
 }
 
 #[test]
+fn brief_list_and_query_show_only_the_summary_fields() {
+    let d = tracker();
+    let p = d.path();
+    let a = id(&ok(p, &["create", "Parent", "--kind", "feature"]));
+    ok(p, &["create", "Child", "--parent", &a, "--tag", "ui"]);
+    ok(p, &["priority", &a, "65"]);
+    let parent = json!({
+        "display": "ZZ-1", "status": "todo", "kind": "feature",
+        "priority": 65, "tags": [], "title": "Parent",
+    });
+    let child = json!({
+        "display": "ZZ-2", "status": "todo", "kind": null,
+        "priority": null, "tags": ["ui"], "title": "Child", "parent": "ZZ-1",
+    });
+    assert_eq!(
+        ok(p, &["list", "--brief"]),
+        json!({"tickets": [parent, child]})
+    );
+    assert_eq!(
+        ok(p, &["--brief", "query", "--tag", "ui"]),
+        json!({"tickets": [child]})
+    );
+    // --brief wins over --summary.
+    assert_eq!(
+        ok(p, &["query", "ZZ-1", "--summary", "--brief"]),
+        json!({"tickets": [parent]})
+    );
+    // Without it, every field is still there.
+    assert_eq!(ok(p, &["list"])["tickets"][0]["id"], a.as_str());
+}
+
+#[test]
+fn brief_show_keeps_references_documents_and_the_last_comment() {
+    let d = tracker();
+    let p = d.path();
+    let a = id(&ok(p, &["create", "A", "--tag", "ui"]));
+    let b = id(&ok(p, &["create", "B", "--parent", &a]));
+    let c = id(&ok(p, &["create", "C"]));
+    ok(p, &["relate", &a, &c]);
+    ok(p, &["depend", &a, &b]);
+    ok(p, &["depend", &c, &a]);
+    ok(p, &["schedule", &a, "2026-12-24"]);
+    ok(p, &["branch", &a, "app", "feature/x"]);
+    ok(p, &["mr", &a, "app", "https://forge.example/app/pulls/1"]);
+    let v = ok_stdin(
+        p,
+        &["doc", "set", &a, "brief", "--base", "none"],
+        "* Goal\n",
+    );
+    ok(p, &["comment", &a, "First"]);
+    ok(
+        p,
+        &["comment", &a, "Second", "--link", "https://forge.example/x"],
+    );
+    ok(p, &["comment", &a, "Third"]);
+
+    let shown = ok(p, &["show", &a, "--brief"]);
+    let ts = shown["comments"]["last"][0]["ts"].clone();
+    assert!(ts.is_string(), "{shown}");
+    assert_eq!(
+        shown,
+        json!({
+            "display": "ZZ-1", "status": "todo", "kind": null, "priority": null,
+            "tags": ["ui"], "title": "A", "scheduled": "2026-12-24",
+            "children": ["ZZ-2"], "related": ["ZZ-3"], "depends_on": ["ZZ-2"],
+            "blocks": ["ZZ-3"],
+            "branches": [{"repo": "app", "name": "feature/x"}],
+            "mrs": [{"repo": "app", "url": "https://forge.example/app/pulls/1"}],
+            "documents": {"brief": v["event"]["id"]},
+            "comments": {"count": 3, "last": [
+                {"identity": TESTER, "ts": ts, "text": "Third"},
+            ]},
+        })
+    );
+    let two = ok(p, &["--brief", "show", &a, "--comments", "2"]);
+    assert_eq!(two["comments"]["count"], 3);
+    assert_eq!(two["comments"]["last"][0]["text"], "Second");
+    assert_eq!(
+        two["comments"]["last"][0]["link"],
+        "https://forge.example/x"
+    );
+    assert_eq!(two["comments"]["last"][1]["text"], "Third");
+    let all = ok(p, &["--brief", "show", &a, "--comments", "all"]);
+    assert_eq!(all["comments"]["last"].as_array().unwrap().len(), 3);
+    let none = ok(p, &["--brief", "show", &a, "--comments", "0"]);
+    assert_eq!(none["comments"], json!({"count": 3, "last": []}));
+
+    // Unset and empty fields beyond the summary's are left out.
+    assert_eq!(
+        ok(p, &["show", &c, "--brief"]),
+        json!({
+            "display": "ZZ-3", "status": "todo", "kind": null, "priority": null,
+            "tags": [], "title": "C", "related": ["ZZ-1"], "depends_on": ["ZZ-1"],
+        })
+    );
+
+    // The full view keeps every field; --comments trims its comments.
+    let full = ok(p, &["show", &a]);
+    assert_eq!(full["comments"].as_array().unwrap().len(), 3);
+    assert!(full["activity"].is_object(), "{full}");
+    let last = ok(p, &["show", &a, "--comments", "1"]);
+    assert_eq!(last["comments"].as_array().unwrap().len(), 1);
+    assert_eq!(last["comments"][0]["text"], "Third");
+    let o = run_in(p, &["show", &a, "--comments", "some"], "");
+    assert_eq!(o.code, 2, "{}", o.stderr);
+}
+
+#[test]
+fn doc_get_brief_and_text() {
+    let d = tracker();
+    let p = d.path();
+    let a = id(&ok(p, &["create", "A"]));
+    let v = ok_stdin(
+        p,
+        &["doc", "set", &a, "notes", "--base", "none"],
+        "* Notes\nbody\n",
+    );
+    assert_eq!(
+        ok(p, &["doc", "get", &a, "notes", "--brief"]),
+        json!({"display": "ZZ-1", "version": v["event"]["id"], "text": "* Notes\nbody\n"})
+    );
+    let (code, stdout, stderr) = run_raw(p, &["doc", "get", &a, "notes", "--text"]);
+    assert_eq!(
+        (code, stdout.as_str(), stderr.as_str()),
+        (0, "* Notes\nbody\n", "")
+    );
+    // Errors stay JSON.
+    let o = run_in(p, &["doc", "get", &a, "missing", "--text"], "");
+    assert_eq!(o.code, 1);
+    assert_eq!(o.json["error"]["code"], "unknown-document");
+}
+
+#[test]
 fn documents_compare_and_set() {
     let d = tracker();
     let p = d.path();

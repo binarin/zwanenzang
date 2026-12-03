@@ -19,7 +19,7 @@ use crate::replay::Replay;
 use crate::state::{RejectCode, Rejection, Ticket};
 use crate::store::{Tracker, blob_name};
 use crate::ulid::Ulid;
-use crate::view::View;
+use crate::view::{Comments, View};
 use crate::workflow::DEFAULT_STATUS;
 use crate::write::{Plan, Target, Written};
 
@@ -45,6 +45,10 @@ pub struct Cli {
     /// `zwanenzang.defaultActor`; a write with neither is refused.
     #[arg(long, global = true, value_name = "NAME")]
     pub actor_name: Option<String>,
+    /// Fewer fields, sized for an agent's context: honoured by list,
+    /// query, show, doc get and sync; other commands ignore it.
+    #[arg(long, global = true)]
+    pub brief: bool,
     #[command(subcommand)]
     pub command: Command,
 }
@@ -189,7 +193,13 @@ pub enum Command {
         command: DocCommand,
     },
     /// Show one ticket in full.
-    Show { ticket: String },
+    Show {
+        ticket: String,
+        /// Show only the latest N comments, or `all`; with --brief the
+        /// default is the latest one, otherwise all.
+        #[arg(long, value_name = "N|all")]
+        comments: Option<Comments>,
+    },
     /// List ticket summaries.
     List {
         /// Only these statuses (repeatable; any of them).
@@ -319,7 +329,14 @@ pub enum DocCommand {
         file: Option<PathBuf>,
     },
     /// Print the current version's text and id.
-    Get { ticket: String, name: String },
+    Get {
+        ticket: String,
+        name: String,
+        /// Print only the document's Org text, not JSON. Errors are still
+        /// JSON.
+        #[arg(long)]
+        text: bool,
+    },
 }
 
 /// Parses arguments, runs the command, prints its JSON and returns the exit
@@ -338,7 +355,17 @@ pub fn main() -> i32 {
             }
         };
     }
+    let raw_text = matches!(
+        cli.command,
+        Command::Doc {
+            command: DocCommand::Get { text: true, .. }
+        }
+    );
     let (value, code) = run(cli, &mut SystemClock, &mut std::io::stdin());
+    if let (true, 0, Value::String(text)) = (raw_text, code, &value) {
+        print!("{text}");
+        return code;
+    }
     // One line: the layout is outside the contract, and compact output
     // costs a reader less.
     println!(
@@ -430,6 +457,41 @@ fn one(target: Ulid, op: Op) -> Plan {
     }
 }
 
+/// The `--brief` sync report: only what needs attention or is new, the
+/// error, the tickets just numbered and checkouts that were not updated.
+/// An empty object for a clean sync.
+fn brief_sync(report: &crate::sync::SyncReport) -> Value {
+    let mut out = serde_json::Map::new();
+    if let Some(e) = &report.error {
+        out.insert("error".into(), json!(e));
+    }
+    if !report.numbered.is_empty() {
+        let numbered: Vec<Value> = report
+            .numbered
+            .iter()
+            .map(|n| json!({"display": n.display, "id": n.id}))
+            .collect();
+        out.insert("numbered".into(), json!(numbered));
+    }
+    let skipped: Vec<&crate::checkout::CheckoutResult> = report
+        .checkouts
+        .results
+        .iter()
+        .filter(|r| matches!(r.outcome, crate::checkout::CheckoutOutcome::Skipped { .. }))
+        .collect();
+    if report.checkouts.error.is_some() || !skipped.is_empty() {
+        let mut checkouts = serde_json::Map::new();
+        if let Some(e) = &report.checkouts.error {
+            checkouts.insert("error".into(), json!(e));
+        }
+        if !skipped.is_empty() {
+            checkouts.insert("skipped".into(), json!(skipped));
+        }
+        out.insert("checkouts".into(), Value::Object(checkouts));
+    }
+    Value::Object(out)
+}
+
 fn parse_base(s: &str) -> Result<Option<Ulid>> {
     if s.eq_ignore_ascii_case("none") || s == "null" {
         return Ok(None);
@@ -506,6 +568,7 @@ fn dispatch(cli: Cli, clock: &mut dyn Clock, stdin: &mut dyn Read) -> Result<(Va
     }
 
     let tracker = crate::locator::open(cli.tracker.as_deref(), cli.tracker_url.as_deref())?;
+    let brief = cli.brief;
     let mut ctx = Ctx {
         tracker,
         clock,
@@ -746,7 +809,7 @@ fn dispatch(cli: Cli, clock: &mut dyn Clock, stdin: &mut dyn Read) -> Result<(Va
             })
         }
         Command::Doc {
-            command: DocCommand::Get { ticket, name },
+            command: DocCommand::Get { ticket, name, text },
         } => {
             let rp = ctx.tracker.load()?;
             let view = View::new(&ctx.tracker, &rp);
@@ -756,7 +819,17 @@ fn dispatch(cli: Cli, clock: &mut dyn Clock, stdin: &mut dyn Read) -> Result<(Va
                 .get(&name)
                 .and_then(|d| d.current_version())
                 .ok_or_else(|| Error::UnknownDocument(name.clone()))?;
-            let text = ctx.tracker.get_blob(&v.blob)?;
+            let doc = ctx.tracker.get_blob(&v.blob)?;
+            if text {
+                // `main` prints a string result raw.
+                return Ok((Value::String(doc), 0));
+            }
+            if brief {
+                return Ok((
+                    json!({"display": view.display(t), "version": v.id, "text": doc}),
+                    0,
+                ));
+            }
             Ok((
                 json!({
                     "ticket": t.id,
@@ -767,16 +840,23 @@ fn dispatch(cli: Cli, clock: &mut dyn Clock, stdin: &mut dyn Read) -> Result<(Va
                     "actor": v.actor,
                     "identity": view.identity(v.actor, v.identity.as_deref()),
                     "ts": v.ts,
-                    "text": text,
+                    "text": doc,
                 }),
                 0,
             ))
         }
-        Command::Show { ticket } => {
+        Command::Show { ticket, comments } => {
             let rp = ctx.tracker.load()?;
             let view = View::new(&ctx.tracker, &rp);
-            let id = view.resolve(&ticket)?;
-            Ok((view.ticket(&rp.state.tickets[&id]), 0))
+            let t = &rp.state.tickets[&view.resolve(&ticket)?];
+            Ok((
+                if brief {
+                    view.brief_ticket(t, comments.unwrap_or(Comments::Last(1)))
+                } else {
+                    view.ticket_with_comments(t, comments.unwrap_or(Comments::All))
+                },
+                0,
+            ))
         }
         Command::List {
             status,
@@ -794,7 +874,13 @@ fn dispatch(cli: Cli, clock: &mut dyn Clock, stdin: &mut dyn Read) -> Result<(Va
                 .filter(|t| status.is_empty() || status.contains(&t.status))
                 .filter(|t| tag.iter().all(|g| t.tags.contains(g)))
                 .filter(|t| kind.is_empty() || t.kind.as_ref().is_some_and(|k| kind.contains(k)))
-                .map(|t| view.summary(t))
+                .map(|t| {
+                    if brief {
+                        view.brief_summary(t)
+                    } else {
+                        view.summary(t)
+                    }
+                })
                 .collect();
             Ok((json!({ "tickets": items }), 0))
         }
@@ -858,7 +944,9 @@ fn dispatch(cli: Cli, clock: &mut dyn Clock, stdin: &mut dyn Read) -> Result<(Va
                         .is_none_or(|q| t.title.to_lowercase().contains(q))
                 })
                 .map(|t| {
-                    if summary {
+                    if brief {
+                        view.brief_summary(t)
+                    } else if summary {
                         view.summary(t)
                     } else {
                         view.ticket(t)
@@ -904,6 +992,9 @@ fn dispatch(cli: Cli, clock: &mut dyn Clock, stdin: &mut dyn Read) -> Result<(Va
         Command::Sync => {
             let report = ctx.tracker.sync(ctx.clock, ctx.actor_name.as_deref())?;
             let code = if report.error.is_some() { 1 } else { 0 };
+            if brief {
+                return Ok((json!({ "sync": brief_sync(&report) }), code));
+            }
             Ok((json!({ "sync": report }), code))
         }
         Command::Render { dir, assets } => Ok((
