@@ -67,11 +67,10 @@ configuration it fails and prints no bootstrap.
 `agent-hooks show-document NAME` prints one bundled document. It needs no
 tracker, git or network, ignores `-C` and `--tracker-url`, and reads and
 writes nothing on disk. Documents are named by topic, with `/` between
-levels: `overview` is the entry point, a topic such as `tickets` is the
-landing document of its subtopics, and `cli-json/sync` is one of those.
-Each landing document lists its immediate subtopics, each as the command
-that prints it. An unknown name fails and lists the topics
-under its nearest known parent, or the top-level topics. Names are not
-paths; nothing outside the bundle can be read. The text is that of the
+a group and its member: `overview` is the entry point and names the
+others, `tickets/statuses` is in the group `tickets`, and `cli-json` and
+`cli-json/sync` are in the group `cli-json`. An unknown name fails and
+lists the documents of its group, or every document when its group has
+none. Names are not paths; nothing outside the bundle can be read. The text is that of the
 executable being run; documents carry no version marker.
 

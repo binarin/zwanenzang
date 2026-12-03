@@ -30,15 +30,29 @@ org file on the desktop until milestone 3 makes it a synced scope.
   `zz agent-hooks init` prints a bootstrap paragraph naming the selected
   tracker's prefix, for the project to paste into its own agent
   instructions, and `zz agent-hooks show-document NAME` prints one document
-  of the tree as plain text, needing no tracker. Agents read them
-  progressively: each landing document lists only its immediate subtopics,
-  by command, never by file path, so no store path or version reaches agent
-  context and a session reads whatever the executable it runs bundles.
+  of the tree as plain text, needing no tracker. Documents refer to each
+  other by command, never by file path, so no store path or version
+  reaches agent context and a session reads whatever the executable it
+  runs bundles. Agent context is the cost to keep down (decided
+  2026-12-03, ZZ-60, after agents were seen reading most documents and
+  full command output for each task): `overview` is a compact core, a command cheat-sheet with
+  the JSON shapes, the statuses and prose rules in short and a table
+  routing tasks to the other documents, enough for most tasks alone; a
+  parent agent hands it to its workers with the ticket brief. A few topic
+  documents hold the rest, and the JSON contract is split into sections.
+  A test caps their sizes (overview 3.5 KB, other documents 5 KB, each
+  contract section 8 KB) and checks that every document is reachable
+  from the overview. Only the name `overview` is stable. Read commands
+  have a global `--brief` flag for agent-sized output (`list`, `query`,
+  `show`, `doc get`, `sync`), and `doc get --text` prints a document
+  alone; default output keeps every field, since the Emacs client reads
+  it, and is printed on one line. Common errors and the `revw` warning
+  name the fixing command themselves.
   `docs/agent-hooks/` is the only source: a file's name is its path without
   `.md`, and a directory's `overview.md` is named after the directory
-  (`tickets/overview.md` is `tickets`). `build.rs` embeds the tree, so Cargo
+  (`cli-json/overview.md` is `cli-json`). `build.rs` embeds the tree, so Cargo
   and Nix builds carry the same text. The JSON contract lives there too, as
-  `cli-json`, not copied. Project policy beyond those rules of use, and
+  `cli-json` and its sections, not copied. Project policy beyond those rules of use, and
   agent-framework formats such as skill files, stay out of the bundle.
 
 ## 1. Design notes and schema

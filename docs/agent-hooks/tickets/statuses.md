@@ -1,38 +1,24 @@
 # Statuses and workflow tags
 
-What the statuses and the two workflow tags mean, and when an agent
-changes them. They are the same in every tracker, fixed in the CLI rather
-than configured; a tracker's `retired_statuses` are names only old events
-use. The CLI enforces none of this: any status may follow any other, and
-dependencies never veto a change. The one exception is a ticket tagged
-`PROJ`, a project: see `zz agent-hooks show-document tickets/writing`.
-
-## Statuses
-
-- `todo`: not started.
-- `next`: the human is on it, alone or investigating it with an agent, or
-  it can be started now.
-- `wait`: waiting on something. With `needs_human`, on the human.
-- `agnt`: an agent is doing the work, interactively or autonomously.
-- `revw`: ready for the human's review; always also tagged `needs_human`.
-  A write that leaves a ticket in `revw` without it succeeds with a
-  warning on stderr. Add the tag before setting `revw`, or do both in one
-  `apply`.
-- `done`: finished. Set by the human, or by an agent only after confirming
-  the merge request was merged or on the human's explicit instruction.
-- `cncl`: cancelled.
+When an agent changes statuses and the two workflow tags, beyond the
+overview's list. They are the same in every tracker, fixed in the CLI; a
+tracker's `retired_statuses` are names only old events use. The CLI
+enforces none of this: any status may follow any other, and dependencies
+never veto a change. The one exception is a project, a ticket tagged
+`PROJ` (`zz agent-hooks show-document tickets/commands`).
 
 ## Workflow tags
 
-Two tags carry workflow; every other tag only classifies.
+Two tags carry workflow; every other tag only classifies, and an agent
+may add or remove those.
 
-- `ready_for_agent`: standing permission for an agent to pick the ticket up
-  on its own; interactive work needs no tag. Only the human adds or removes
-  it. It stays through `agnt`, `wait` and `revw`.
+- `ready_for_agent`: standing permission for an agent to pick the ticket
+  up on its own; interactive work needs no tag. Only the human adds or
+  removes it. It stays through `agnt`, `wait` and `revw`.
 - `needs_human`: an agent is waiting on the human, with `wait` or `revw`.
-
-An agent may add or remove classification tags. It adds and removes
-`needs_human` as described below, and never touches `ready_for_agent`.
+  A write that leaves a ticket in `revw` without it succeeds with a
+  warning on stderr. Add the tag before setting `revw`, or do both in one
+  `apply`.
 
 ## Advancing a ticket
 

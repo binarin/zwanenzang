@@ -88,7 +88,7 @@ cmp "$repo/zz.error" "$repo/zwanenzang.error"
 
 # Bundled instructions are plain text served by both names, with no store paths.
 for command in zz zwanenzang; do
-    cli "$command" agent-hooks show-document tickets/conflicts/stale-doc-base \
+    cli "$command" agent-hooks show-document tickets/conflicts \
         > "$repo/$command.doc" 2> "$repo/stderr"
     test ! -s "$repo/stderr"
     grep -F 'stale-doc-base' "$repo/$command.doc"

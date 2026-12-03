@@ -339,8 +339,9 @@ rules".
   way, and only an autonomous agent leaves a question on the ticket with
   `wait`. These are conventions for the human and the agents; zwanenzang
   does not enforce them. Their agent-facing form, the same for every
-  tracker on the default vocabulary, is `tickets/statuses` in the
-  [agent hooks](../agent-hooks/overview.md).
+  tracker on the default vocabulary, is the statuses in the
+  [agent hooks overview](../agent-hooks/overview.md) and the rules in
+  their `tickets/statuses`.
   `create` records the initial status in its own data (`{title, status,
   kind?}`, status defaulting to the first vocabulary entry), so derived state
   never depends on the configuration file's current defaults. The default

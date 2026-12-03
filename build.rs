@@ -1,7 +1,8 @@
 //! Bundles `docs/agent-hooks/` into the executable as a table of logical
 //! document names, so `agent-hooks show-document` needs no files at run time.
 //! A file's name is its path below that directory without `.md`; a
-//! directory's `overview.md` is named after the directory itself.
+//! directory's `overview.md`, if it has one, is named after the directory
+//! itself. The root's `overview.md` is required: it is `overview`.
 //!
 //! It also sets `ZWANENZANG_VERSION`, the text `--version` prints after the
 //! program name: the Cargo version, then the commit and its UTC date when
@@ -57,7 +58,6 @@ fn version() -> String {
 }
 
 fn walk(dir: &Path, prefix: &str, docs: &mut Vec<(String, PathBuf)>) {
-    let mut has_overview = false;
     for entry in fs::read_dir(dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display())) {
         let entry = entry.unwrap();
         let path = entry.path();
@@ -75,7 +75,6 @@ fn walk(dir: &Path, prefix: &str, docs: &mut Vec<(String, PathBuf)>) {
             .strip_suffix(".md")
             .unwrap_or_else(|| panic!("{} is not a .md file", path.display()));
         let name = if stem == "overview" {
-            has_overview = true;
             match prefix.strip_suffix('/') {
                 Some(dir) => dir.to_string(),
                 None => "overview".to_string(),
@@ -85,9 +84,4 @@ fn walk(dir: &Path, prefix: &str, docs: &mut Vec<(String, PathBuf)>) {
         };
         docs.push((name, path));
     }
-    assert!(
-        has_overview,
-        "{} has no overview.md landing document",
-        dir.display()
-    );
 }
