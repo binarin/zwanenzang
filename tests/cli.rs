@@ -1267,8 +1267,9 @@ fn review_without_needs_human_is_warned_about_but_written() {
     assert!(o.json.get("warnings").is_none(), "{}", o.json);
     assert_eq!(
         o.stderr,
-        "warning: ZZ-1: status revw without tag needs_human \
-         (see `zz agent-hooks show-document tickets/statuses`)\n"
+        "warning: ZZ-1: status revw without tag needs_human; \
+         fix: `zz tag ZZ-1 needs_human` \
+         (more: `zz agent-hooks show-document tickets/statuses`)\n"
     );
     // A write that leaves the pairing missing warns again; one that does
     // not touch status or tags does not.

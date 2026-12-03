@@ -21,13 +21,12 @@ pub const NEEDS_HUMAN_TAG: &str = "needs_human";
 /// subtree. Hard-coded: see `01-data-model.md`.
 pub const PROJ_TAG: &str = "PROJ";
 
-/// What a ticket with `status` and `tags` lacks of the pairings
-/// `tickets/statuses` states: only `revw` without `needs_human`. Writes
-/// that leave it are warned about, never refused, so a manual edit from
-/// Org is not blocked.
-pub fn missing_pairing(status: &str, tags: &BTreeSet<String>) -> Option<String> {
-    (status == REVIEW_STATUS && !tags.contains(NEEDS_HUMAN_TAG))
-        .then(|| format!("status {REVIEW_STATUS} without tag {NEEDS_HUMAN_TAG}"))
+/// The tag a ticket with `status` and `tags` lacks of the pairings
+/// `tickets/statuses` states: only `needs_human` with `revw`. Writes that
+/// leave it are warned about, never refused, so a manual edit from Org is
+/// not blocked.
+pub fn missing_pairing(status: &str, tags: &BTreeSet<String>) -> Option<&'static str> {
+    (status == REVIEW_STATUS && !tags.contains(NEEDS_HUMAN_TAG)).then_some(NEEDS_HUMAN_TAG)
 }
 
 #[cfg(test)]
@@ -40,10 +39,7 @@ mod tests {
 
     #[test]
     fn review_needs_the_human_tag() {
-        assert_eq!(
-            missing_pairing("revw", &tags(&["ui"])).as_deref(),
-            Some("status revw without tag needs_human")
-        );
+        assert_eq!(missing_pairing("revw", &tags(&["ui"])), Some("needs_human"));
         assert_eq!(missing_pairing("revw", &tags(&["needs_human"])), None);
         // `needs_human` is optional with `wait`, and any status may go
         // without it.

@@ -76,11 +76,11 @@ pub struct Written {
     /// What the sync after the write did; `None` when nothing was written.
     pub sync: Option<SyncReport>,
     /// Tickets whose status or tags the write changed and that it leaves
-    /// without a pairing `tickets/statuses` states, with what is missing.
+    /// without a pairing `tickets/statuses` states, with the missing tag.
     /// Not refused, so a manual edit from Org goes through;
     /// [`Tracker::write_with`] keeps those still missing it after the sync,
     /// and not tombstoned, and prints them on stderr.
-    pub pairing_warnings: Vec<(Ulid, String)>,
+    pub pairing_warnings: Vec<(Ulid, &'static str)>,
 }
 
 impl Written {
@@ -200,10 +200,13 @@ impl Tracker {
             })
             .collect();
         let view = crate::view::View::new(self, &w.replay);
-        for (id, missing) in &w.pairing_warnings {
+        for (id, tag) in &w.pairing_warnings {
+            let t = &w.replay.state.tickets[id];
+            let display = view.display(t);
             eprintln!(
-                "warning: {}: {missing} (see `zz agent-hooks show-document tickets/statuses`)",
-                view.display(&w.replay.state.tickets[id])
+                "warning: {display}: status {} without tag {tag}; fix: `zz tag {display} {tag}` \
+                 (more: `zz agent-hooks show-document tickets/statuses`)",
+                t.status
             );
         }
         Ok(w)
@@ -426,7 +429,7 @@ impl Tracker {
                 return Err(Error::Rejected(r));
             }
         }
-        let pairing_warnings: Vec<(Ulid, String)> = state
+        let pairing_warnings: Vec<(Ulid, &'static str)> = state
             .tickets
             .values()
             .filter(|t| {
