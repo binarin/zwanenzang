@@ -175,11 +175,88 @@ fn concurrent_inits_one_wins_and_reports_what_is_on_disk() {
 }
 
 #[test]
+fn json_output_is_one_line() {
+    let d = tracker();
+    let p = d.path();
+    ok(p, &["create", "A"]);
+    for args in [&["list"][..], &["show", "ZZ-1"], &["show", "ZZ-404"]] {
+        let (_, stdout, _) = run_raw(p, args);
+        assert_eq!(stdout.lines().count(), 1, "{args:?}: {stdout}");
+        assert!(stdout.ends_with('\n'), "{args:?}: {stdout}");
+        serde_json::from_str::<Value>(&stdout).unwrap();
+    }
+}
+
+#[test]
+fn a_ticket_where_a_subcommand_belongs_gets_the_command_it_meant() {
+    let d = tracker();
+    let p = d.path();
+    let prefix = format!("`zz -C {} --actor-name {TESTER}", p.display());
+    for (args, tip) in [
+        (&["doc", "ZZ-1", "brief"][..], "doc get ZZ-1 brief`"),
+        (&["doc", "ZZ-1", "set", "brief"], "doc set ZZ-1 brief`"),
+        (&["ZZ-1", "status", "done"], "status ZZ-1 done`"),
+        (&["ZZ-1", "two words"], "show ZZ-1`"),
+    ] {
+        let (code, stdout, stderr) = run_raw(p, args);
+        assert_eq!((code, stdout.as_str()), (2, ""), "{args:?}");
+        assert!(
+            stderr.contains(&format!(
+                "tip: the ticket comes after the subcommand: {prefix} {tip}"
+            )),
+            "{args:?}: {stderr}"
+        );
+    }
+    // Anything else keeps clap's own message.
+    let (code, _, stderr) = run_raw(p, &["import", "ZZ-1"]);
+    assert_eq!(code, 2);
+    assert!(!stderr.contains("the ticket comes after"), "{stderr}");
+}
+
+#[test]
+fn a_ticket_after_its_argument_gets_the_command_it_meant() {
+    let d = tracker();
+    let p = d.path();
+    ok(p, &["create", "A"]);
+    let prefix = format!("`zz -C {} --actor-name {TESTER}", p.display());
+    for (args, tip) in [
+        (&["doc", "get", "brief", "ZZ-1"][..], "doc get ZZ-1 brief`"),
+        (&["tag", "needs_human", "ZZ-1"], "tag ZZ-1 needs_human`"),
+        (
+            &["branch", "code", "zz-1-x", "ZZ-1"],
+            "branch ZZ-1 code zz-1-x`",
+        ),
+    ] {
+        let e = err(p, args, "unknown-ticket");
+        let message = e["error"]["message"].as_str().unwrap();
+        assert!(
+            message.ends_with(&format!(": the ticket comes first: {prefix} {tip}")),
+            "{args:?}: {message}"
+        );
+    }
+    // An unknown ticket number, or no ticket number after the reference,
+    // keeps the plain message.
+    for args in [&["tag", "ZZ-9", "x"][..], &["tag", "x", "y"]] {
+        let e = err(p, args, "unknown-ticket");
+        let message = e["error"]["message"].as_str().unwrap();
+        assert!(!message.contains("comes first"), "{args:?}: {message}");
+    }
+}
+
+#[test]
 fn commands_outside_a_tracker_fail() {
     let d = disposable_dir();
     // Otherwise the binary would open, and `create` write, that tracker.
     assert_eq!(tracker_above(d.path()), None, "a tracker encloses {d:?}");
-    err(d.path(), &["list"], "not-a-tracker");
+    let e = err(d.path(), &["list"], "not-a-tracker");
+    let message = e["error"]["message"].as_str().unwrap();
+    assert!(
+        message.ends_with(
+            "or any parent directory: name the tracker with -C TRACKER_DIR or \
+             --tracker-url URL instead of changing directory"
+        ),
+        "{message}"
+    );
     err(d.path(), &["create", "x"], "not-a-tracker");
 }
 
@@ -481,6 +558,139 @@ fn comments_with_heading_lines_are_refused_every_way_they_are_given() {
         &["doc", "set", &a, "brief", "--base", "none"],
         "* Goal\nText\n",
     );
+}
+
+#[test]
+fn brief_list_and_query_show_only_the_summary_fields() {
+    let d = tracker();
+    let p = d.path();
+    let a = id(&ok(p, &["create", "Parent", "--kind", "feature"]));
+    ok(p, &["create", "Child", "--parent", &a, "--tag", "ui"]);
+    ok(p, &["priority", &a, "65"]);
+    let parent = json!({
+        "display": "ZZ-1", "status": "todo", "kind": "feature",
+        "priority": 65, "tags": [], "title": "Parent",
+    });
+    let child = json!({
+        "display": "ZZ-2", "status": "todo", "kind": null,
+        "priority": null, "tags": ["ui"], "title": "Child", "parent": "ZZ-1",
+    });
+    assert_eq!(
+        ok(p, &["list", "--brief"]),
+        json!({"tickets": [parent, child]})
+    );
+    assert_eq!(
+        ok(p, &["--brief", "query", "--tag", "ui"]),
+        json!({"tickets": [child]})
+    );
+    // --brief wins over --summary.
+    assert_eq!(
+        ok(p, &["query", "ZZ-1", "--summary", "--brief"]),
+        json!({"tickets": [parent]})
+    );
+    // Without it, every field is still there.
+    assert_eq!(ok(p, &["list"])["tickets"][0]["id"], a.as_str());
+}
+
+#[test]
+fn brief_show_keeps_references_documents_and_the_last_comment() {
+    let d = tracker();
+    let p = d.path();
+    let a = id(&ok(p, &["create", "A", "--tag", "ui"]));
+    let b = id(&ok(p, &["create", "B", "--parent", &a]));
+    let c = id(&ok(p, &["create", "C"]));
+    ok(p, &["relate", &a, &c]);
+    ok(p, &["depend", &a, &b]);
+    ok(p, &["depend", &c, &a]);
+    ok(p, &["schedule", &a, "2026-12-24"]);
+    ok(p, &["branch", &a, "app", "feature/x"]);
+    ok(p, &["mr", &a, "app", "https://forge.example/app/pulls/1"]);
+    let v = ok_stdin(
+        p,
+        &["doc", "set", &a, "brief", "--base", "none"],
+        "* Goal\n",
+    );
+    ok(p, &["comment", &a, "First"]);
+    ok(
+        p,
+        &["comment", &a, "Second", "--link", "https://forge.example/x"],
+    );
+    ok(p, &["comment", &a, "Third"]);
+
+    let shown = ok(p, &["show", &a, "--brief"]);
+    let ts = shown["comments"]["last"][0]["ts"].clone();
+    assert!(ts.is_string(), "{shown}");
+    assert_eq!(
+        shown,
+        json!({
+            "display": "ZZ-1", "status": "todo", "kind": null, "priority": null,
+            "tags": ["ui"], "title": "A", "scheduled": "2026-12-24",
+            "children": ["ZZ-2"], "related": ["ZZ-3"], "depends_on": ["ZZ-2"],
+            "blocks": ["ZZ-3"],
+            "branches": [{"repo": "app", "name": "feature/x"}],
+            "mrs": [{"repo": "app", "url": "https://forge.example/app/pulls/1"}],
+            "documents": {"brief": v["event"]["id"]},
+            "comments": {"count": 3, "last": [
+                {"identity": TESTER, "ts": ts, "text": "Third"},
+            ]},
+        })
+    );
+    let two = ok(p, &["--brief", "show", &a, "--comments", "2"]);
+    assert_eq!(two["comments"]["count"], 3);
+    assert_eq!(two["comments"]["last"][0]["text"], "Second");
+    assert_eq!(
+        two["comments"]["last"][0]["link"],
+        "https://forge.example/x"
+    );
+    assert_eq!(two["comments"]["last"][1]["text"], "Third");
+    let all = ok(p, &["--brief", "show", &a, "--comments", "all"]);
+    assert_eq!(all["comments"]["last"].as_array().unwrap().len(), 3);
+    let none = ok(p, &["--brief", "show", &a, "--comments", "0"]);
+    assert_eq!(none["comments"], json!({"count": 3, "last": []}));
+
+    // Unset and empty fields beyond the summary's are left out.
+    assert_eq!(
+        ok(p, &["show", &c, "--brief"]),
+        json!({
+            "display": "ZZ-3", "status": "todo", "kind": null, "priority": null,
+            "tags": [], "title": "C", "related": ["ZZ-1"], "depends_on": ["ZZ-1"],
+        })
+    );
+
+    // The full view keeps every field; --comments trims its comments.
+    let full = ok(p, &["show", &a]);
+    assert_eq!(full["comments"].as_array().unwrap().len(), 3);
+    assert!(full["activity"].is_object(), "{full}");
+    let last = ok(p, &["show", &a, "--comments", "1"]);
+    assert_eq!(last["comments"].as_array().unwrap().len(), 1);
+    assert_eq!(last["comments"][0]["text"], "Third");
+    let o = run_in(p, &["show", &a, "--comments", "some"], "");
+    assert_eq!(o.code, 2, "{}", o.stderr);
+}
+
+#[test]
+fn doc_get_brief_and_text() {
+    let d = tracker();
+    let p = d.path();
+    let a = id(&ok(p, &["create", "A"]));
+    let v = ok_stdin(
+        p,
+        &["doc", "set", &a, "notes", "--base", "none"],
+        "* Notes\nbody\n",
+    );
+    assert_eq!(
+        ok(p, &["doc", "get", &a, "notes", "--brief"]),
+        json!({"display": "ZZ-1", "version": v["event"]["id"], "text": "* Notes\nbody\n"})
+    );
+    let (code, stdout, stderr) = run_raw(p, &["doc", "get", &a, "notes", "--text"]);
+    assert_eq!(
+        (code, stdout.as_str(), stderr.as_str()),
+        (0, "* Notes\nbody\n", "")
+    );
+    // Errors stay JSON.
+    let o = run_in(p, &["doc", "get", &a, "missing", "--text"], "");
+    assert_eq!(o.code, 1);
+    assert_eq!(o.json["error"]["code"], "unknown-document");
 }
 
 #[test]
@@ -1121,8 +1331,9 @@ fn review_without_needs_human_is_warned_about_but_written() {
     assert!(o.json.get("warnings").is_none(), "{}", o.json);
     assert_eq!(
         o.stderr,
-        "warning: ZZ-1: status revw without tag needs_human \
-         (see `zz agent-hooks show-document tickets/statuses`)\n"
+        "warning: ZZ-1: status revw without tag needs_human; \
+         fix: `zz tag ZZ-1 needs_human` \
+         (more: `zz agent-hooks show-document tickets/statuses`)\n"
     );
     // A write that leaves the pairing missing warns again; one that does
     // not touch status or tags does not.
@@ -1202,11 +1413,15 @@ fn identity_comes_from_the_flag_then_the_clone_default_else_refused() {
     let refused = run_actor(p, None, &["create", "nobody"]);
     assert_eq!(refused.code, 1);
     assert_eq!(refused.json["error"]["code"], "actor-required");
-    assert!(
-        refused.json["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("zwanenzang.defaultActor")
+    // The message carries the commands that fix it.
+    assert_eq!(
+        refused.json["error"]["message"],
+        format!(
+            "this write names no actor: rerun with --actor-name NAME, NAME one of: \
+             tester, agent; or set this clone's default with \
+             `git -C {} config zwanenzang.defaultActor NAME`",
+            p.canonicalize().unwrap().display()
+        )
     );
     let unknown = run_actor(p, Some("stranger"), &["create", "nobody"]);
     assert_eq!(unknown.json["error"]["code"], "unknown-actor");

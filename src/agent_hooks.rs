@@ -20,42 +20,30 @@ pub fn names() -> impl Iterator<Item = &'static str> {
     DOCUMENTS.iter().map(|(n, _)| *n)
 }
 
-/// The immediate subtopics of the landing document `dir`; `None` is the
-/// root, whose landing document is `overview`.
-pub fn children(dir: Option<&str>) -> Vec<&'static str> {
-    names()
-        .filter(|n| match dir {
-            None => *n != "overview" && !n.contains('/'),
-            Some(d) => n
-                .strip_prefix(d)
-                .and_then(|rest| rest.strip_prefix('/'))
-                .is_some_and(|rest| !rest.contains('/')),
-        })
-        .collect()
+/// The group of the document `name`: the part before its first `/`, so
+/// `cli-json` and `cli-json/sync` are both in `cli-json`.
+fn group(name: &str) -> &str {
+    name.split('/').next().unwrap_or(name)
 }
 
-/// Whether `name` is a landing document with subtopics.
-pub fn is_landing(name: &str) -> bool {
-    !children(Some(name)).is_empty()
-}
-
-/// The document `name`, or a message listing the subtopics of its nearest
-/// known landing document (the top-level topics when there is none).
+/// The document `name`, or a message listing the documents of its group
+/// (every document but `overview` when the group has none).
 pub fn show(name: &str) -> Result<&'static str, String> {
     if let Some(text) = document(name) {
         return Ok(text);
     }
-    let parent = std::iter::successors(name.rsplit_once('/').map(|(p, _)| p), |p| {
-        p.rsplit_once('/').map(|(p, _)| p)
-    })
-    .find(|p| is_landing(p));
+    let g = group(name);
+    let in_group: Vec<&str> = names().filter(|n| group(n) == g).collect();
     let mut message = format!("no agent document named {name:?}; ");
-    match parent {
-        Some(p) => message.push_str(&format!("topics under {p:?}:\n")),
-        None => message.push_str(&format!("start with `{SHOW} overview`, or a topic:\n")),
-    }
-    for child in children(parent) {
-        message.push_str(&format!("  {SHOW} {child}\n"));
+    let listed = if g.is_empty() || in_group.is_empty() {
+        message.push_str(&format!("start with `{SHOW} overview`, or a topic:\n"));
+        names().filter(|n| *n != "overview").collect()
+    } else {
+        message.push_str(&format!("topics under {g:?}:\n"));
+        in_group
+    };
+    for n in listed {
+        message.push_str(&format!("  {SHOW} {n}\n"));
     }
     Err(message)
 }
@@ -77,7 +65,8 @@ pub fn bootstrap(prefix: &str) -> String {
 mod tests {
     use super::*;
 
-    /// Every `zz agent-hooks show-document NAME` mentioned in `text`.
+    /// Every `zz agent-hooks show-document NAME` mentioned in `text`, apart
+    /// from upper-case placeholders such as `NAME`.
     fn references(text: &str) -> Vec<&str> {
         let mut out = Vec::new();
         // Commands may be wrapped across a line break inside backquotes.
@@ -89,22 +78,64 @@ mod tests {
                 .map(|s| s.trim_start_matches('`'))
                 .collect();
             if head == words {
-                out.push(w[words.len()].trim_end_matches(['`', '.', ',', ':', ';', ')']));
+                let name = w[words.len()].trim_end_matches(['`', '.', ',', ':', ';', ')']);
+                if name.chars().any(|c| c.is_ascii_lowercase()) {
+                    out.push(name);
+                }
+            }
+        }
+        out
+    }
+
+    /// The document names in the overview's routing table: the rows below
+    /// a header whose last cell is `NAME`, whose last cell is one name.
+    fn routed(text: &str) -> Vec<&str> {
+        fn last_cell(line: &str) -> Option<&str> {
+            line.trim_end()
+                .strip_suffix('|')
+                .and_then(|l| l.rsplit('|').next())
+                .map(str::trim)
+        }
+        let mut out = Vec::new();
+        let mut in_table = false;
+        for line in text.lines() {
+            if !line.starts_with('|') {
+                in_table = false;
+                continue;
+            }
+            match last_cell(line) {
+                Some("NAME") => in_table = true,
+                Some(cell) if in_table && !cell.starts_with('-') => {
+                    out.push(cell.trim_matches('`'));
+                }
+                _ => {}
             }
         }
         out
     }
 
     #[test]
-    fn landing_names_follow_directories() {
-        assert!(document("overview").is_some());
-        assert!(document("tickets").is_some());
-        assert!(document("tickets/reading").is_some());
-        assert!(document("tickets/conflicts").is_some());
-        assert!(document("tickets/conflicts/stale-doc-base").is_some());
+    fn documents_have_their_pinned_names() {
+        // `overview` is the stable entry point the bootstrap names, and
+        // the revw warning in `write.rs` names `tickets/statuses`.
+        for name in [
+            "overview",
+            "selection",
+            "tickets/commands",
+            "tickets/statuses",
+            "tickets/prose",
+            "tickets/conflicts",
+            "cli-json",
+            "cli-json/sync",
+        ] {
+            assert!(document(name).is_some(), "{name}");
+        }
         for missing in [
+            "tickets",
             "tickets/overview",
-            "tickets/reading.md",
+            "tickets/reading",
+            "tickets/statuses.md",
+            "cli-json/overview",
             "overview.md",
             "",
             "/overview",
@@ -114,56 +145,72 @@ mod tests {
         ] {
             assert!(document(missing).is_none(), "{missing}");
         }
-        assert_eq!(children(None), ["cli-json", "selection", "tickets"]);
-        assert!(
-            children(Some("tickets"))
-                .iter()
-                .all(|c| c.starts_with("tickets/") && c.matches('/').count() == 1)
-        );
-        assert!(children(Some("tickets")).contains(&"tickets/conflicts"));
-        assert!(!children(Some("tickets")).contains(&"tickets/conflicts/stale-doc-base"));
     }
 
     #[test]
-    fn unknown_names_list_the_nearest_landing() {
-        let e = show("tickets/conflicts/nope").unwrap_err();
-        assert!(e.contains("\"tickets/conflicts\""), "{e}");
-        assert!(e.contains(&format!("{SHOW} tickets/conflicts/stale-doc-base\n")));
-        assert!(!e.contains(&format!("{SHOW} tickets/reading\n")));
-        // A leaf is not a landing: its siblings are listed.
-        let e = show("tickets/reading/deeper").unwrap_err();
-        assert!(e.contains(&format!("{SHOW} tickets/reading\n")), "{e}");
-        assert!(!e.contains("stale-doc-base"), "{e}");
-        for top in ["nope", "../../etc/passwd", "/etc/passwd", "nope/tickets"] {
-            let e = show(top).unwrap_err();
-            assert!(e.contains(&format!("{SHOW} tickets\n")), "{e}");
-            assert!(!e.contains("tickets/"), "{e}");
+    fn unknown_names_list_their_group() {
+        let e = show("tickets/nope").unwrap_err();
+        assert!(e.contains("\"tickets\""), "{e}");
+        assert!(e.contains(&format!("{SHOW} tickets/conflicts\n")), "{e}");
+        assert!(!e.contains("cli-json"), "{e}");
+        // `cli-json` itself is in its group.
+        let e = show("cli-json/nope").unwrap_err();
+        assert!(e.contains(&format!("{SHOW} cli-json\n")), "{e}");
+        assert!(e.contains(&format!("{SHOW} cli-json/sync\n")), "{e}");
+        assert!(!e.contains("tickets/"), "{e}");
+        for other in ["nope", "../../etc/passwd", "/etc/passwd", "nope/tickets"] {
+            let e = show(other).unwrap_err();
+            assert!(e.contains(&format!("start with `{SHOW} overview`")), "{e}");
+            for name in names().filter(|n| *n != "overview") {
+                assert!(e.contains(&format!("{SHOW} {name}\n")), "{e}");
+            }
         }
     }
 
     #[test]
-    fn references_resolve_and_landings_list_exactly_their_children() {
+    fn references_resolve_and_reach_every_document() {
+        let overview = document("overview").unwrap();
+        assert!(!routed(overview).is_empty());
+        for r in routed(overview) {
+            assert!(document(r).is_some(), "overview routes to unknown {r:?}");
+        }
         for (name, text) in DOCUMENTS {
             for r in references(text) {
                 assert!(document(r).is_some(), "{name} refers to unknown {r:?}");
             }
-            let landing = if *name == "overview" {
-                None
-            } else if is_landing(name) {
-                Some(*name)
-            } else {
+        }
+        let mut reached = vec!["overview"];
+        let mut queue: Vec<&str> = routed(overview);
+        queue.extend(references(overview));
+        while let Some(name) = queue.pop() {
+            if reached.contains(&name) {
                 continue;
+            }
+            reached.push(name);
+            queue.extend(references(document(name).unwrap()));
+        }
+        for name in names() {
+            assert!(reached.contains(&name), "nothing leads to {name}");
+        }
+    }
+
+    #[test]
+    fn documents_fit_their_size_caps() {
+        // Agents read the overview for most tasks, so it stays small; the
+        // JSON contract is split into sections read one at a time.
+        for (name, text) in DOCUMENTS {
+            let cap = if *name == "overview" {
+                3584
+            } else if group(name) == "cli-json" {
+                8192
+            } else {
+                5120
             };
-            let mut listed: Vec<&str> = references(text)
-                .into_iter()
-                .filter(|r| match landing {
-                    None => *r != "overview",
-                    Some(d) => r.starts_with(&format!("{d}/")),
-                })
-                .collect();
-            listed.sort();
-            listed.dedup();
-            assert_eq!(listed, children(landing), "{name} lists other topics");
+            assert!(
+                text.len() <= cap,
+                "{name} is {} bytes, over {cap}",
+                text.len()
+            );
         }
     }
 
@@ -183,7 +230,7 @@ mod tests {
             ] {
                 // `AGENTS.md` may be mentioned in the contract as where a
                 // project pastes its bootstrap, never as a link.
-                if *name == "cli-json" && matches!(bad, "AGENTS.md" | "docs/") {
+                if group(name) == "cli-json" && matches!(bad, "AGENTS.md" | "docs/") {
                     continue;
                 }
                 assert!(!text.contains(bad), "{name} contains {bad:?}");

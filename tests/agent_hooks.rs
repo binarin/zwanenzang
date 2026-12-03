@@ -63,13 +63,10 @@ fn show_document_needs_no_tracker_git_or_storage() {
     let before = entries(cwd.path());
     for (name, heading) in [
         ("overview", "# Using a zwanenzang tracker\n"),
-        ("tickets", "# Tickets\n"),
-        ("tickets/reading", "# Reading tickets\n"),
-        (
-            "tickets/conflicts/stale-doc-base",
-            "# Refused document write: stale-doc-base\n",
-        ),
+        ("tickets/statuses", "# Statuses and workflow tags\n"),
+        ("tickets/conflicts", "# Concurrent changes\n"),
         ("cli-json", "# CLI JSON contract\n"),
+        ("cli-json/sync", "# Sync object\n"),
     ] {
         let o = hooks(
             cwd.path(),
@@ -108,16 +105,16 @@ fn unknown_documents_fail_with_nearby_topics() {
             &["agent-hooks", "show-document", name],
         )
     };
-    let o = show("tickets/conflicts/missing");
+    let o = show("tickets/missing");
     assert_eq!(o.code, 1);
     assert!(o.stdout.is_empty());
     assert!(
         o.stderr
-            .contains("zz agent-hooks show-document tickets/conflicts/unpublished\n"),
+            .contains("zz agent-hooks show-document tickets/conflicts\n"),
         "{}",
         o.stderr
     );
-    assert!(!o.stderr.contains("tickets/reading"), "{}", o.stderr);
+    assert!(!o.stderr.contains("cli-json"), "{}", o.stderr);
     for name in [
         "missing",
         "../Cargo.toml",
@@ -131,8 +128,17 @@ fn unknown_documents_fail_with_nearby_topics() {
         assert!(!o.stderr.contains("root:"), "{name}");
     }
     let o = show("missing");
-    assert!(o.stderr.contains("zz agent-hooks show-document tickets\n"));
-    assert!(!o.stderr.contains("tickets/"), "{}", o.stderr);
+    assert!(
+        o.stderr
+            .contains("zz agent-hooks show-document tickets/statuses\n"),
+        "{}",
+        o.stderr
+    );
+    assert!(
+        o.stderr.contains("zz agent-hooks show-document cli-json\n"),
+        "{}",
+        o.stderr
+    );
 }
 
 #[test]

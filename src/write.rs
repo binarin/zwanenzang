@@ -76,11 +76,11 @@ pub struct Written {
     /// What the sync after the write did; `None` when nothing was written.
     pub sync: Option<SyncReport>,
     /// Tickets whose status or tags the write changed and that it leaves
-    /// without a pairing `tickets/statuses` states, with what is missing.
+    /// without a pairing `tickets/statuses` states, with the missing tag.
     /// Not refused, so a manual edit from Org goes through;
     /// [`Tracker::write_with`] keeps those still missing it after the sync,
     /// and not tombstoned, and prints them on stderr.
-    pub pairing_warnings: Vec<(Ulid, String)>,
+    pub pairing_warnings: Vec<(Ulid, &'static str)>,
 }
 
 impl Written {
@@ -200,10 +200,13 @@ impl Tracker {
             })
             .collect();
         let view = crate::view::View::new(self, &w.replay);
-        for (id, missing) in &w.pairing_warnings {
+        for (id, tag) in &w.pairing_warnings {
+            let t = &w.replay.state.tickets[id];
+            let display = view.display(t);
             eprintln!(
-                "warning: {}: {missing} (see `zz agent-hooks show-document tickets/statuses`)",
-                view.display(&w.replay.state.tickets[id])
+                "warning: {display}: status {} without tag {tag}; fix: `zz tag {display} {tag}` \
+                 (more: `zz agent-hooks show-document tickets/statuses`)",
+                t.status
             );
         }
         Ok(w)
@@ -426,7 +429,7 @@ impl Tracker {
                 return Err(Error::Rejected(r));
             }
         }
-        let pairing_warnings: Vec<(Ulid, String)> = state
+        let pairing_warnings: Vec<(Ulid, &'static str)> = state
             .tickets
             .values()
             .filter(|t| {
@@ -468,7 +471,7 @@ impl Tracker {
             return Ok((w, Vec::new()));
         }
         if identity.is_none() {
-            return Err(Error::ActorRequired);
+            return Err(Error::ActorRequired(self.actor_required_message(repo)));
         }
         let files = before_append(&events)?;
 
@@ -503,6 +506,20 @@ impl Tracker {
             pairing_warnings,
         };
         Ok((w, files))
+    }
+
+    /// Why a write without an identity is refused, with the commands that
+    /// fix it.
+    fn actor_required_message(&self, repo: &Repo) -> String {
+        let names = match &self.config.actors {
+            Some(list) if !list.is_empty() => format!(", NAME one of: {}", list.join(", ")),
+            _ => String::new(),
+        };
+        format!(
+            "this write names no actor: rerun with --actor-name NAME{names}; or set this \
+             clone's default with `git -C {} config {DEFAULT_ACTOR_KEY} NAME`",
+            repo.root.display()
+        )
     }
 
     /// The identity a write names: `flag`, else the clone's

@@ -12,7 +12,10 @@ pub enum Error {
         #[source]
         source: std::io::Error,
     },
-    #[error("no zwanenzang.toml found in {0} or any parent directory")]
+    #[error(
+        "no zwanenzang.toml found in {0} or any parent directory: name the tracker \
+         with -C TRACKER_DIR or --tracker-url URL instead of changing directory"
+    )]
     NotATracker(PathBuf),
     #[error("a tracker already exists at {0}")]
     AlreadyInitialized(PathBuf),
@@ -46,11 +49,10 @@ pub enum Error {
     InsideTracker(PathBuf),
     #[error("{0} {1}; render replaces only files it generated")]
     RenderConflict(PathBuf, String),
-    #[error(
-        "this write names no actor: pass --actor-name NAME, or set a default with \
-         `git config zwanenzang.defaultActor NAME` in the tracker clone"
-    )]
-    ActorRequired,
+    /// The message names the fix: the flag with the accepted names, or the
+    /// clone's default.
+    #[error("{0}")]
+    ActorRequired(String),
     #[error("{0}")]
     UnknownActor(String),
     #[error("{0}")]
@@ -84,7 +86,7 @@ impl Error {
             Error::InsideRepository(..) => "inside-repository",
             Error::InsideTracker(_) => "inside-tracker",
             Error::RenderConflict(..) => "render-conflict",
-            Error::ActorRequired => "actor-required",
+            Error::ActorRequired(_) => "actor-required",
             Error::UnknownActor(_) => "unknown-actor",
             Error::ActorsNotConfigured(_) => "actors-not-configured",
             Error::GitIdentityMissing(_) => "git-identity-missing",

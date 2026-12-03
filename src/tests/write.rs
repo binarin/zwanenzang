@@ -751,7 +751,7 @@ fn identity_comes_from_the_flag_then_the_clone_default_else_the_write_is_refused
     // Neither: refused, and nothing is written, not even the declaration.
     let before = log_snapshot(&t);
     let r = write_as(&t, &mut c, None, false, status("next"));
-    assert!(matches!(r, Err(Error::ActorRequired)), "{r:?}");
+    assert!(matches!(r, Err(Error::ActorRequired(_))), "{r:?}");
     assert_eq!(r.unwrap_err().code(), "actor-required");
     assert_eq!(log_snapshot(&t), before);
 
@@ -918,7 +918,7 @@ fn run_cli(t: &Tracker, clock: &mut FixedClock, args: &[&str]) -> serde_json::Va
         .into_iter()
         .chain(args.iter().copied());
     let cli = crate::cli::Cli::try_parse_from(argv).unwrap();
-    let (out, code) = crate::cli::run(cli, clock, &mut std::io::empty());
+    let (out, code) = crate::cli::run(cli, &[], clock, &mut std::io::empty());
     assert_eq!(code, 0, "{out}");
     out
 }

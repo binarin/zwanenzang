@@ -224,6 +224,19 @@ pub fn finish(child: std::process::Child) -> Out {
     }
 }
 
+/// Runs like [`run_in`] and returns the exit code, stdout and stderr as
+/// text, for output that is not JSON or whose layout matters.
+pub fn run_raw(dir: &Path, args: &[&str]) -> (i32, String, String) {
+    let mut child = spawn_as(dir, Some(TESTER), args, &[]);
+    drop(child.stdin.take());
+    let out = child.wait_with_output().unwrap();
+    (
+        out.status.code().unwrap_or(-1),
+        String::from_utf8(out.stdout).unwrap(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
 /// Runs and expects success.
 pub fn ok(dir: &Path, args: &[&str]) -> Value {
     ok_stdin(dir, args, "")
