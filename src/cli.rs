@@ -339,9 +339,11 @@ pub fn main() -> i32 {
         };
     }
     let (value, code) = run(cli, &mut SystemClock, &mut std::io::stdin());
+    // One line: the layout is outside the contract, and compact output
+    // costs a reader less.
     println!(
         "{}",
-        serde_json::to_string_pretty(&value).expect("JSON values serialize")
+        serde_json::to_string(&value).expect("JSON values serialize")
     );
     code
 }

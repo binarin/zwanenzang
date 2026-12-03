@@ -34,6 +34,11 @@ export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$repo/gitconfig"
 unset GIT_DIR GIT_WORK_TREE
 export HOME="$repo"
 "$REAL_GIT" init --quiet --bare "$repo/remote-test-repo.git"
+# Whether the JSON in file $2 contains $1, written without whitespace;
+# independent of the output's layout.
+json_has() {
+    tr -d '[:space:]' < "$2" | grep -F -- "$1"
+}
 cli() {
     assert_disposable
     local command=$1
@@ -47,8 +52,8 @@ cli_path=
 cli zz init "$repo/tracker-test-repo" --remote "$repo/remote-test-repo.git?ref=main" \
     --prefix TEST > "$repo/init.json" 2> "$repo/stderr"
 test ! -s "$repo/stderr"
-grep -F '"prefix": "TEST"' "$repo/init.json"
-grep -F '"branch": "main"' "$repo/init.json"
+json_has '"prefix":"TEST"' "$repo/init.json"
+json_has '"branch":"main"' "$repo/init.json"
 repo="$repo/tracker-test-repo"
 cli zz create 'A title with spaces and '\''quotes'\''' > "$repo/create.json"
 cli zz list > "$repo/zz.json"
@@ -58,7 +63,7 @@ grep -F "A title with spaces and 'quotes'" "$repo/zz.json"
 printf '{}\n' | cli zz read > "$repo/zz.json"
 printf '{}\n' | cli zwanenzang read > "$repo/long.json"
 cmp "$repo/zz.json" "$repo/long.json"
-grep -F '"tickets": [' "$repo/zz.json"
+json_has '"tickets":[' "$repo/zz.json"
 
 for command in zz zwanenzang; do
     if cli "$command" show TEST-9999 > "$repo/$command.error" 2> "$repo/stderr"; then
@@ -67,7 +72,7 @@ for command in zz zwanenzang; do
         test "$?" = 1
     fi
     test ! -s "$repo/stderr"
-    grep -F '"code": "unknown-ticket"' "$repo/$command.error"
+    json_has '"code":"unknown-ticket"' "$repo/$command.error"
     if cli "$command" --not-an-option > "$repo/stdout" 2> "$repo/stderr"; then
         exit 1
     else

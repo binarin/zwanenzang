@@ -175,6 +175,19 @@ fn concurrent_inits_one_wins_and_reports_what_is_on_disk() {
 }
 
 #[test]
+fn json_output_is_one_line() {
+    let d = tracker();
+    let p = d.path();
+    ok(p, &["create", "A"]);
+    for args in [&["list"][..], &["show", "ZZ-1"], &["show", "ZZ-404"]] {
+        let (_, stdout, _) = run_raw(p, args);
+        assert_eq!(stdout.lines().count(), 1, "{args:?}: {stdout}");
+        assert!(stdout.ends_with('\n'), "{args:?}: {stdout}");
+        serde_json::from_str::<Value>(&stdout).unwrap();
+    }
+}
+
+#[test]
 fn commands_outside_a_tracker_fail() {
     let d = disposable_dir();
     // Otherwise the binary would open, and `create` write, that tracker.
