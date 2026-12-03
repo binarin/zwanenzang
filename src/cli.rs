@@ -5,7 +5,8 @@ use std::collections::BTreeSet;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use clap::{Parser, Subcommand};
+use clap::error::{ContextKind, ContextValue, ErrorKind};
+use clap::{CommandFactory, Parser, Subcommand};
 use serde_json::{Value, json};
 
 use crate::clock::{Clock, SystemClock};
@@ -342,7 +343,22 @@ pub enum DocCommand {
 /// Parses arguments, runs the command, prints its JSON and returns the exit
 /// code.
 pub fn main() -> i32 {
-    let cli = Cli::parse();
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(mut e) => {
+            let args: Vec<String> = std::env::args_os()
+                .skip(1)
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            if let Some(tip) = misplaced_ticket_tip(&e, &args) {
+                e.insert(
+                    ContextKind::Suggested,
+                    ContextValue::StyledStrs(vec![tip.into()]),
+                );
+            }
+            e.exit()
+        }
+    };
     if let Command::AgentHooks { command } = &cli.command {
         return match agent_hooks(&cli, command) {
             Ok(text) => {
@@ -373,6 +389,87 @@ pub fn main() -> i32 {
         serde_json::to_string(&value).expect("JSON values serialize")
     );
     code
+}
+
+/// Global options that take a value as the next argument.
+const VALUE_OPTIONS: [&str; 4] = ["-C", "--tracker", "--tracker-url", "--actor-name"];
+
+/// Whether `word` reads as a ticket number such as `ZZ-1`.
+fn looks_like_ticket_number(word: &str) -> bool {
+    word.split_once('-').is_some_and(|(prefix, digits)| {
+        prefix.starts_with(|c: char| c.is_ascii_alphabetic())
+            && prefix.chars().all(|c| c.is_ascii_alphanumeric())
+            && !digits.is_empty()
+            && digits.chars().all(|c| c.is_ascii_digit())
+    })
+}
+
+/// For a ticket number given where a subcommand belongs, as in
+/// `zz doc ZZ-1 brief`, the command with the ticket after the subcommand:
+/// the one named after it, else `show` at the top and `get` under `doc`.
+/// `args` are the arguments without the program name.
+fn misplaced_ticket_tip(e: &clap::Error, args: &[String]) -> Option<String> {
+    if e.kind() != ErrorKind::InvalidSubcommand {
+        return None;
+    }
+    let Some(ContextValue::String(word)) = e.get(ContextKind::InvalidSubcommand) else {
+        return None;
+    };
+    if !looks_like_ticket_number(word) {
+        return None;
+    }
+    let at = args.iter().position(|a| a == word)?;
+    let mut options = Vec::new();
+    let mut path = Vec::new();
+    let mut i = 0;
+    while i < at {
+        let a = &args[i];
+        if a.starts_with('-') {
+            options.push(a.as_str());
+            if VALUE_OPTIONS.contains(&a.as_str()) && i + 1 < at {
+                i += 1;
+                options.push(args[i].as_str());
+            }
+        } else {
+            path.push(a.as_str());
+        }
+        i += 1;
+    }
+    let mut command = Cli::command();
+    for name in &path {
+        command = command.find_subcommand(name)?.clone();
+    }
+    let rest: Vec<&str> = args[at + 1..].iter().map(String::as_str).collect();
+    let (sub, rest) = match rest.split_first() {
+        Some((first, more)) if command.find_subcommand(first).is_some() => (*first, more),
+        _ => match path.as_slice() {
+            [] => ("show", &[][..]),
+            ["doc"] => ("get", &rest[..]),
+            _ => return None,
+        },
+    };
+    let quote = |a: &str| {
+        if !a.is_empty()
+            && a.chars()
+                .all(|c| c.is_ascii_alphanumeric() || "-_./:=@+,".contains(c))
+        {
+            a.to_string()
+        } else {
+            format!("'{}'", a.replace('\'', r"'\''"))
+        }
+    };
+    let words: Vec<String> = ["zz"]
+        .into_iter()
+        .chain(options)
+        .chain(path)
+        .chain([sub, word.as_str()])
+        .chain(rest.iter().copied())
+        .map(quote)
+        .collect();
+    Some(format!(
+        "the ticket comes after the subcommand: `{}`",
+        words.join(" ")
+    ))
 }
 
 /// Runs an `agent-hooks` command: the text for stdout, or a message for

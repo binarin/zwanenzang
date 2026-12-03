@@ -188,6 +188,32 @@ fn json_output_is_one_line() {
 }
 
 #[test]
+fn a_ticket_where_a_subcommand_belongs_gets_the_command_it_meant() {
+    let d = tracker();
+    let p = d.path();
+    let prefix = format!("`zz -C {} --actor-name {TESTER}", p.display());
+    for (args, tip) in [
+        (&["doc", "ZZ-1", "brief"][..], "doc get ZZ-1 brief`"),
+        (&["doc", "ZZ-1", "set", "brief"], "doc set ZZ-1 brief`"),
+        (&["ZZ-1", "status", "done"], "status ZZ-1 done`"),
+        (&["ZZ-1", "two words"], "show ZZ-1`"),
+    ] {
+        let (code, stdout, stderr) = run_raw(p, args);
+        assert_eq!((code, stdout.as_str()), (2, ""), "{args:?}");
+        assert!(
+            stderr.contains(&format!(
+                "tip: the ticket comes after the subcommand: {prefix} {tip}"
+            )),
+            "{args:?}: {stderr}"
+        );
+    }
+    // Anything else keeps clap's own message.
+    let (code, _, stderr) = run_raw(p, &["import", "ZZ-1"]);
+    assert_eq!(code, 2);
+    assert!(!stderr.contains("the ticket comes after"), "{stderr}");
+}
+
+#[test]
 fn commands_outside_a_tracker_fail() {
     let d = disposable_dir();
     // Otherwise the binary would open, and `create` write, that tracker.
