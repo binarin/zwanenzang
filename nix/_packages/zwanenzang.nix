@@ -47,8 +47,9 @@ rustPlatform.buildRustPackage {
   passthru.versionLine = "zwanenzang ${cargoToml.package.version} (${
     if hasSource then "${rev} ${date}" else "unknown"
   })";
-  # The test suite runs in checkPhase; `nix flake check` builds this.
-  doCheck = true;
+  # The test suite does not run when the package is built, so that a closure
+  # with the CLI does not wait for it; checks.zwanenzang turns it on.
+  doCheck = false;
   # Every write commits and syncs through the git binary, and the
   # tests drive real repositories.
   nativeCheckInputs = [ git ];
