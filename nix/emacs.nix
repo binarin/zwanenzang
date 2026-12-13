@@ -63,9 +63,26 @@
         meta.description = "Run the Emacs client's ERT suite against this checkout";
       };
 
-      # Both ERT layers against the installed package, so the integration
-      # tests run the CLI through the substituted `zwanenzang-program`.
+      # The test files' byte-compile, and the ERT files that drive the real
+      # CLI and git against the installed package, so they run the CLI
+      # through the substituted `zwanenzang-program`. The package's build
+      # runs the in-process files, which these load for their helpers; the
+      # selector leaves those tests out.
       checks.zwanenzang-el =
+        let
+          integrationTests = [
+            "zwanenzang-integration-test"
+            "zwanenzang-pull-integration-test"
+            "zwanenzang-push-integration-test"
+            "zwanenzang-comment-test"
+            "zwanenzang-document-test"
+            "zwanenzang-new-comment-test"
+            "zwanenzang-heading-prefix-test"
+            "zwanenzang-proj-test"
+            "zwanenzang-scheduled-test"
+          ];
+          integrationTestStrings = pkgs.lib.concatMapStringsSep " " (name: "\"${name}\"") integrationTests;
+        in
         pkgs.runCommand "zwanenzang-el-ert"
           {
             nativeBuildInputs = [
@@ -81,17 +98,12 @@
               --eval '(setq byte-compile-error-on-warn t)' \
               -f batch-byte-compile *.el
             emacs --batch -L . -l ert \
-              -l zwanenzang-test -l zwanenzang-integration-test \
-              -l zwanenzang-pull-test -l zwanenzang-pull-integration-test \
-              -l zwanenzang-push-test -l zwanenzang-push-integration-test \
-              -l zwanenzang-dependency-test -l zwanenzang-queue-test \
-              -l zwanenzang-comment-test -l zwanenzang-document-test \
-              -l zwanenzang-branches-test -l zwanenzang-new-comment-test \
-              -l zwanenzang-heading-prefix-test -l zwanenzang-proj-test \
-              -l zwanenzang-tramp-test \
-              -l zwanenzang-scheduled-test \
+              ${pkgs.lib.concatMapStringsSep " " (name: "-l ${name}") integrationTests} \
               --eval '(unless (file-name-absolute-p zwanenzang-program) (error "zwanenzang-program not substituted: %s" zwanenzang-program))' \
-              -f ert-run-tests-batch-and-exit
+              --eval '(ert-run-tests-batch-and-exit
+                        (quote (satisfies (lambda (test)
+                                            (member (file-name-base (or (ert-test-file-name test) ""))
+                                                    (quote (${integrationTestStrings})))))))'
             touch $out
           '';
     };

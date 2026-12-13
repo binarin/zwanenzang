@@ -1058,9 +1058,10 @@ Decided 2026-11-13 (ZZ-0028/ZZ-0042): named documents leave the outline.
 
 - The human's org file is bootstrapped by ordinary create-on-push, by
   hand; nothing private is committed.
-- Two ERT layers run under `nix flake check` with `emacs --batch`: pure
-  parse and render tests without the CLI, and integration tests that drive
-  this flake's CLI against disposable trackers. The elisp integration
+- Two ERT layers run with `emacs --batch`: in-process tests without the
+  CLI, in the `zwanenzang-el` package build, and integration tests that
+  drive this flake's CLI against disposable trackers, in
+  `checks.zwanenzang-el` under `nix flake check`. The elisp integration
   helper checks the same markers as the Rust helpers (a path under the
   system temporary directory, a directory name ending in `-test-repo`)
   before it opens, writes to or pushes from a repository. The client has

@@ -117,9 +117,11 @@ first and refuses otherwise. The CLI itself keeps no test mode and no
 environment variable that bypasses the check; a test that needs a repository
 creates one that satisfies the markers.
 
-The Emacs client has two ERT layers in `emacs/test/`, both run by `nix
-flake check` under `emacs --batch`: pure parse and render tests that need no
-CLI, and integration tests that drive this flake's CLI. The elisp
+The Emacs client has two ERT layers in `emacs/test/`, both under `emacs
+--batch`: in-process tests that need no CLI (stand-in programs, at most a
+scratch git repository), which the `zwanenzang-el` build runs, and
+integration tests that drive this flake's CLI, which `checks.zwanenzang-el`
+runs under `nix flake check`. The elisp
 integration helper enforces the same two markers before it opens, writes to
 or pushes from a repository; the client itself has no bypass either.
 
