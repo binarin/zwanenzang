@@ -14,8 +14,14 @@
       };
       packages.default = self'.packages.zwanenzang;
 
-      # The package with its test suite, which its build leaves out.
-      checks.zwanenzang = self'.packages.zwanenzang.overrideAttrs { doCheck = true; };
+      # The integration tests in tests/; the package's build runs the unit
+      # tests.
+      checks.zwanenzang = self'.packages.zwanenzang.overrideAttrs {
+        cargoTestFlags = [
+          "--test"
+          "*"
+        ];
+      };
       checks.installed-command = pkgs.runCommand "zwanenzang-installed-command" { } ''
         bash ${../tests/installed-command.sh} ${self'.packages.zwanenzang} ${pkgs.git}/bin/git \
           ${lib.escapeShellArg self'.packages.zwanenzang.versionLine}

@@ -47,9 +47,12 @@ rustPlatform.buildRustPackage {
   passthru.versionLine = "zwanenzang ${cargoToml.package.version} (${
     if hasSource then "${rev} ${date}" else "unknown"
   })";
-  # The test suite does not run when the package is built, so that a closure
-  # with the CLI does not wait for it; checks.zwanenzang turns it on.
-  doCheck = false;
+  # The build runs the unit tests (the library's and the binary's);
+  # checks.zwanenzang runs the integration tests in tests/.
+  cargoTestFlags = [
+    "--lib"
+    "--bins"
+  ];
   # Every write commits and syncs through the git binary, and the
   # tests drive real repositories.
   nativeCheckInputs = [ git ];
