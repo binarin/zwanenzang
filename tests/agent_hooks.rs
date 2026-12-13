@@ -7,6 +7,7 @@ use common::*;
 use sha2::{Digest, Sha256};
 use std::path::Path;
 use std::process::Command;
+use zwanenzang::agent_hooks::{DOCUMENTS, SHOW, document, names};
 
 struct Text {
     code: i32,
@@ -251,4 +252,141 @@ fn init_without_a_usable_tracker_prints_no_bootstrap() {
     assert!(o.stdout.is_empty(), "{}", o.stdout);
     assert!(o.stderr.contains("(git)"), "{}", o.stderr);
     assert!(!missing.exists());
+}
+
+// Checks of the bundled documents' text rather than of the code: they fail
+// checks.zwanenzang, never the package build.
+
+/// The group of the document `name`: the part before its first `/`.
+fn group(name: &str) -> &str {
+    name.split('/').next().unwrap_or(name)
+}
+
+/// Every `zz agent-hooks show-document NAME` mentioned in `text`, apart
+/// from upper-case placeholders such as `NAME`.
+fn references(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    // Commands may be wrapped across a line break inside backquotes.
+    let flat: Vec<&str> = text.split_whitespace().collect();
+    let words: Vec<&str> = SHOW.split(' ').collect();
+    for w in flat.windows(words.len() + 1) {
+        let head: Vec<&str> = w[..words.len()]
+            .iter()
+            .map(|s| s.trim_start_matches('`'))
+            .collect();
+        if head == words {
+            let name = w[words.len()].trim_end_matches(['`', '.', ',', ':', ';', ')']);
+            if name.chars().any(|c| c.is_ascii_lowercase()) {
+                out.push(name);
+            }
+        }
+    }
+    out
+}
+
+/// The document names in the overview's routing table: the rows below
+/// a header whose last cell is `NAME`, whose last cell is one name.
+fn routed(text: &str) -> Vec<&str> {
+    fn last_cell(line: &str) -> Option<&str> {
+        line.trim_end()
+            .strip_suffix('|')
+            .and_then(|l| l.rsplit('|').next())
+            .map(str::trim)
+    }
+    let mut out = Vec::new();
+    let mut in_table = false;
+    for line in text.lines() {
+        if !line.starts_with('|') {
+            in_table = false;
+            continue;
+        }
+        match last_cell(line) {
+            Some("NAME") => in_table = true,
+            Some(cell) if in_table && !cell.starts_with('-') => {
+                out.push(cell.trim_matches('`'));
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+#[test]
+fn references_resolve_and_reach_every_document() {
+    let overview = document("overview").unwrap();
+    assert!(!routed(overview).is_empty());
+    for r in routed(overview) {
+        assert!(document(r).is_some(), "overview routes to unknown {r:?}");
+    }
+    for (name, text) in DOCUMENTS {
+        for r in references(text) {
+            assert!(document(r).is_some(), "{name} refers to unknown {r:?}");
+        }
+    }
+    let mut reached = vec!["overview"];
+    let mut queue: Vec<&str> = routed(overview);
+    queue.extend(references(overview));
+    while let Some(name) = queue.pop() {
+        if reached.contains(&name) {
+            continue;
+        }
+        reached.push(name);
+        queue.extend(references(document(name).unwrap()));
+    }
+    for name in names() {
+        assert!(reached.contains(&name), "nothing leads to {name}");
+    }
+}
+
+#[test]
+fn documents_fit_their_size_caps() {
+    // Agents read the overview for most tasks, so it stays small; the
+    // JSON contract is split into sections read one at a time.
+    for (name, text) in DOCUMENTS {
+        let cap = if *name == "overview" {
+            3584
+        } else if group(name) == "cli-json" {
+            8192
+        } else {
+            5120
+        };
+        assert!(
+            text.len() <= cap,
+            "{name} is {} bytes, over {cap}",
+            text.len()
+        );
+    }
+}
+
+#[test]
+fn bundle_holds_no_paths_versions_or_file_links() {
+    for (name, text) in DOCUMENTS {
+        for bad in [
+            "/nix/store",
+            "docs/",
+            "design/",
+            ".md)",
+            "agents.md",
+            "AGENTS.md",
+            "SKILL",
+            "/home/",
+            env!("CARGO_PKG_VERSION"),
+        ] {
+            // `AGENTS.md` may be mentioned in the contract as where a
+            // project pastes its bootstrap, never as a link.
+            if group(name) == "cli-json" && matches!(bad, "AGENTS.md" | "docs/") {
+                continue;
+            }
+            assert!(!text.contains(bad), "{name} contains {bad:?}");
+        }
+        let mut rest = *text;
+        while let Some(i) = rest.find("](") {
+            rest = &rest[i + 2..];
+            assert!(
+                rest.starts_with('#') || rest.starts_with("http"),
+                "{name} links to a file: {}",
+                &rest[..rest.len().min(40)]
+            );
+        }
+    }
 }
