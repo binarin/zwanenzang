@@ -1,0 +1,35 @@
+---
+# Pull requests' checks: ci.yaml's jobs (checks.ci-workflow-jobs), checked
+# out at the pull request's head, and the pull-request-only ones.
+name: Zwanenzang MR checks
+"on":
+  pull_request:
+    types:
+      - opened
+      - synchronize
+      - reopened
+jobs:
+  flake-check:
+    name: nix flake check
+    runs-on: native
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: ./.forgejo/actions/flake-check
+  # Pull request only. A pull request that changes the package's sources
+  # must bump its version above the target branch's current one.
+  version-bump:
+    name: version bump
+    runs-on: native
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+      - env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          git fetch --no-tags origin "+refs/heads/$BASE_REF:refs/remotes/origin/$BASE_REF"
+          nix shell --inputs-from . nixpkgs#python3 --command \
+            python3 -I scripts/check-version-bump.py "origin/$BASE_REF"

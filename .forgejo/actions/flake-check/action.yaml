@@ -1,0 +1,10 @@
+---
+name: 'Flake check'
+description: 'Run nix flake check for every system'
+runs:
+  using: composite
+  steps:
+    # The runner is x86_64: aarch64 outputs are evaluated, not built.
+    - name: nix flake check
+      shell: bash
+      run: nix flake check --all-systems --print-build-logs
