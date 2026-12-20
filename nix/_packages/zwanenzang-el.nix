@@ -22,6 +22,7 @@ let
     "zwanenzang-tramp-test"
     "zwanenzang-branches-test"
     "zwanenzang-queue-test"
+    "zwanenzang-archive-test"
   ];
 in
 trivialBuild {

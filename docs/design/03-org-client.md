@@ -314,6 +314,28 @@ subtree to an archive file where it is outside any scope, so to the client an
 archived ticket is simply absent. Rules:
 
 - Absence from scope is never a deletion. No prompt, no event.
+- Archiving a subtree that holds an unfinished ticket below the archived
+  heading is refused before Org moves anything: nothing reaches the
+  archive file and no events are written. Every ticket heading strictly
+  below counts, at any depth and under grouping headings, new tickets
+  included. A ticket is finished when its tracker status is
+  `done` or `cncl`, or its Org keyword is a done keyword (a local close not
+  pushed yet, which the hook below then sends). Statuses are read from the
+  local clone with `list --all`, without a fetch; when that fails, the
+  keywords alone decide, so an unreachable CLI never blocks an archive.
+  The refusal names each unfinished ticket with its status (the Org
+  keyword when the tracker has none) and says to finish them, cancel them
+  or move them out first. There is no override: the human closes or moves
+  them and archives again. The archive hook cannot refuse, since Org has
+  already copied the subtree when it runs, so this check is `:around`
+  advice on `org-archive-subtree`, gated on the heading's tracker scope.
+  Region archiving, `C-u` find-done archiving, `org-archive-subtree-default`
+  and the agenda's archive commands (bulk `$` included) all call
+  `org-archive-subtree` once per subtree, so each subtree is checked;
+  the calls that only loop are not checked themselves. A refusal stops a
+  region or bulk archive at that subtree; the subtrees before it are
+  already archived. Archiving to the archive sibling keeps the heading in
+  the file and is not covered, like in-place ARCHIVE tagging.
 - Loading the client installs `org-archive-hook`, gated on the original
   heading's tracker scope. Org calls it after copying the subtree but before
   removing the original. The hook sends one atomic batch for all identified
@@ -334,7 +356,9 @@ archived ticket is simply absent. Rules:
   publication failure is reported normally. If the hook did not run, the
   tracker learns nothing and the ticket stays as it was, which is safe.
   In-place ARCHIVE tagging is not this hook and still emits no events.
-- Archiving an open ticket also closes it. A tracker status already mapped
+- Archiving an open ticket also closes it: the archived heading is the
+  deliberate act, so the check above leaves it alone. Tickets below it
+  are already finished by then. A tracker status already mapped
   to a done keyword is preserved, including when Org still shows a stale
   open keyword. The exception is an explicit human edit to a done keyword
   different from both the synced and remote keywords: that keyword's first
@@ -501,7 +525,8 @@ Decided 2026-11-07 for the first Emacs implementation.
 ### Activation and calls
 
 - Sync runs through explicit interactive commands: no minor mode or timers.
-  Loading the client installs the Org archive hook described above.
+  Loading the client installs the Org archive hook and the
+  `org-archive-subtree` advice described above.
   It also installs a global Org completion-blocker hook for the dependency
   UI below; only this blocker is gated by inherited `ZWANENZANG` and never
   calls the CLI. The `org-add-note` and show-branches advice below are

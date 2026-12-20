@@ -4261,6 +4261,70 @@ removing it.  Failures must not abort removal and leave duplicate copies."
                      (error-message-string err))
              :warning))))))))
 
+(defun zwanenzang--archive-open-tickets (root start end)
+  "The unfinished ticket headings after START and before END in scope ROOT.
+START is the heading being archived, which is not among them.  Return
+each as a \"LABEL (STATUS)\" string, in buffer order.  A ticket is
+finished when its tracker status is done or cncl, or its keyword is a
+done keyword.  Statuses come from the local clone, without a fetch;
+when it cannot be read, the keywords alone decide."
+  (save-excursion
+    (let (headings)
+      (goto-char start)
+      (outline-next-heading)
+      (while (< (point) end)
+        (if (org-entry-get nil "ZWANENZANG")
+            ;; Another scope's tickets; the hook refuses the archive.
+            (org-end-of-subtree t t)
+          (when (zwanenzang--branch-ticket-p t)
+            (push (point) headings))
+          (outline-next-heading)))
+      (setq headings (nreverse headings))
+      (let ((known (and (seq-some (lambda (pos) (org-entry-get pos "ZWANENZANG_ID")) headings)
+                        (condition-case nil
+                            (zwanenzang--known-tickets (zwanenzang--scope-directory root))
+                          (error nil))))
+            open)
+        (dolist (pos headings)
+          (goto-char pos)
+          (let* ((keyword (org-get-todo-state))
+                 (id (org-entry-get nil "ZWANENZANG_ID"))
+                 (status (and known id (alist-get 'status (gethash id known)))))
+            (unless (or (member keyword org-done-keywords)
+                        (member status '("done" "cncl")))
+              (push (format "%s (%s)" (zwanenzang--heading-label)
+                            (or status keyword "no keyword"))
+                    open))))
+        (nreverse open)))))
+
+(defun zwanenzang--archive-refuse-open ()
+  "Refuse to archive the subtree at point while it holds unfinished tickets.
+The heading itself may be open: archiving it closes it.  Outside
+scopes, do nothing."
+  (when (derived-mode-p 'org-mode)
+    (org-with-wide-buffer
+     (let ((root (ignore-errors (zwanenzang--scope-root))))
+       (when root
+         (org-back-to-heading t)
+         (let ((open (zwanenzang--archive-open-tickets
+                      root (point) (zwanenzang--subtree-end (point)))))
+           (when open
+             (user-error "zwanenzang: not archived: unfinished tickets below this heading: %s. Finish them, cancel them or move them out first"
+                         (string-join open ", ")))))))))
+
+(defun zwanenzang--org-archive-subtree (original &rest args)
+  "Run ORIGINAL with ARGS unless the subtree holds unfinished tickets.
+`org-archive-hook' runs after Org has copied the subtree, too late to
+refuse, so the check runs here.  Org's agenda, region and find-done
+archiving all call `org-archive-subtree' once per subtree, so the calls
+that only loop over subtrees are not checked themselves."
+  (unless (or (and (org-region-active-p) org-loop-over-headlines-in-active-region)
+              (member (car args) '((4) (16))))
+    (zwanenzang--archive-refuse-open))
+  (apply original args))
+
+(advice-add 'org-archive-subtree :around #'zwanenzang--org-archive-subtree)
+
 ;;;; Unarchive
 
 (defun zwanenzang--ticket-heading-at-point (root)
