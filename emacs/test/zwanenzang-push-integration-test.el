@@ -744,6 +744,37 @@
       (zwanenzang-test-at-root #'zwanenzang-pull)
       (should-not (org-find-property "ZWANENZANG_ID" top)))))
 
+(ert-deftest zwanenzang-archive-refuses-subtree-with-open-child-tickets ()
+  ;; A finished parent over a child an agent is implementing, and a
+  ;; grouping heading over it: neither moves, nothing is written.
+  (dolist (grouping '(nil t))
+    (zwanenzang-test-with-remote-scope (net trk buf zwanenzang-test--push-org)
+      (let ((top (zwanenzang-test-create trk "Top" "--status" "done"))
+            (kid (zwanenzang-test-create trk "Kid" "--status" "agnt")))
+        (zwanenzang-test-cli trk "parent" kid top)
+        (zwanenzang-test-at-root #'zwanenzang-pull)
+        (zwanenzang-test-goto top)
+        (when grouping
+          (insert (make-string (org-current-level) ?*) " Group\n")
+          (zwanenzang-test-goto top)
+          (org-demote-subtree)
+          (re-search-backward "^\\*+ Group$"))
+        (let ((before (buffer-string))
+              (head (zwanenzang-test-head trk))
+              (archive (concat buffer-file-name "_archive"))
+              warnings)
+          (cl-letf (((symbol-function 'display-warning)
+                     (lambda (&rest args) (push args warnings))))
+            (let ((err (should-error (zwanenzang-test--archive) :type 'user-error)))
+              (should (string-match-p "ZZ-2 Kid (agnt)" (cadr err)))))
+          (should-not warnings)
+          (should (equal before (buffer-string)))
+          (should-not (file-exists-p archive))
+          (should (equal head (zwanenzang-test-head trk)))
+          (dolist (id (list top kid))
+            (should (eq (alist-get 'archived (zwanenzang-test-show trk id)) :false)))
+          (should (equal (alist-get 'status (zwanenzang-test-show trk kid)) "agnt")))))))
+
 (ert-deftest zwanenzang-archive-preserves-remote-done-status-unless-human-changed-it ()
   ;; Initial tracker status, remote change after pull, local keyword edit,
   ;; expected closing status.  CNCL represents both cncl and wait.
@@ -790,6 +821,14 @@
                                 (make-string level ?*) trk)))
               (zwanenzang-test-goto id))
           (zwanenzang-test-goto id)
+          ;; With the ticket open, the root is refused before Org moves
+          ;; it; closed, the hook sees the root and refuses it.
+          (goto-char (zwanenzang--scope-root))
+          (let ((before (buffer-string)))
+            (should-error (zwanenzang-test--archive) :type 'user-error)
+            (should (equal before (buffer-string))))
+          (zwanenzang-test-goto id)
+          (org-todo "DONE")
           (goto-char (zwanenzang--scope-root)))
         (let ((before (zwanenzang-test-head trk)))
           (cl-letf (((symbol-function 'display-warning)
