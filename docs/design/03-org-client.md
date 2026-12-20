@@ -318,8 +318,7 @@ archived ticket is simply absent. Rules:
   heading is refused before Org moves anything: nothing reaches the
   archive file and no events are written. Every ticket heading strictly
   below counts, at any depth and under grouping headings, new tickets
-  included; when the archived heading is a grouping heading, that is
-  every ticket in it. A ticket is finished when its tracker status is
+  included. A ticket is finished when its tracker status is
   `done` or `cncl`, or its Org keyword is a done keyword (a local close not
   pushed yet, which the hook below then sends). Statuses are read from the
   local clone with `list --all`, without a fetch; when that fails, the
