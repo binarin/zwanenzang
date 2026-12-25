@@ -1,0 +1,2 @@
+# swl's merge driver for version bumps (`swl merge-driver version %O %A %B`).
+/version.nix merge=swl-version
