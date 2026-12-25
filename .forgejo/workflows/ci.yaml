@@ -1,6 +1,6 @@
 ---
 # Master's checks, also run by hand. Pull requests run pr.yaml, which has the same jobs
-# (checks.ci-workflow-jobs).
+# (checks.ci-workflow-jobs) and the pull-request-only ones.
 name: Zwanenzang checks
 "on":
   push:
