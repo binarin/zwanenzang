@@ -44,9 +44,7 @@ rustPlatform.buildRustPackage {
     ZWANENZANG_REV = rev;
     ZWANENZANG_DATE = date;
   };
-  passthru.versionLine = "zwanenzang ${cargoToml.package.version} (${
-    if hasSource then "${rev} ${date}" else "unknown"
-  })";
+  passthru.versionLine = "zwanenzang ${if hasSource then "${rev} ${date}" else "(unknown)"}";
   # The build runs the unit tests (the library's and the binary's);
   # checks.zwanenzang runs the integration tests in tests/.
   cargoTestFlags = [

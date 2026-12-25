@@ -5,9 +5,9 @@
 //! itself. The root's `overview.md` is required: it is `overview`.
 //!
 //! It also sets `ZWANENZANG_VERSION`, the text `--version` prints after the
-//! program name: the Cargo version, then the commit and its UTC date when
-//! the build is given them (the flake passes `ZWANENZANG_REV` and
-//! `ZWANENZANG_DATE`), or `(unknown)` otherwise.
+//! program name: the commit and its UTC date when the build is given them
+//! (the flake passes `ZWANENZANG_REV` and `ZWANENZANG_DATE`), or `(unknown)`
+//! otherwise.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -50,11 +50,10 @@ fn version() -> String {
         println!("cargo::rerun-if-env-changed={name}");
         source.extend(std::env::var(name).ok().filter(|v| !v.is_empty()));
     }
-    let source = match source.as_slice() {
+    match source.as_slice() {
         [rev, date] => format!("{rev} {date}"),
-        _ => "unknown".to_string(),
-    };
-    format!("{} ({source})", std::env::var("CARGO_PKG_VERSION").unwrap())
+        _ => "(unknown)".to_string(),
+    }
 }
 
 fn walk(dir: &Path, prefix: &str, docs: &mut Vec<(String, PathBuf)>) {
