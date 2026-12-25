@@ -4037,19 +4037,23 @@ to the `*zwanenzang*' buffer."
                        (or (not (marker-buffer marker)) (= marker root))))
                    zwanenzang--dependency-snapshots))))))
 
+(defun zwanenzang--sync-into (outcome root)
+  "Run the CLI's sync, a pull and a push on the scope at ROOT into OUTCOME."
+  (let* ((dir (with-current-buffer (marker-buffer root) (zwanenzang--scope-directory root)))
+         (sync (alist-get 'sync (funcall zwanenzang--call dir '("sync")))))
+    (zwanenzang--note-sync outcome sync)
+    (zwanenzang--pull-into outcome root)
+    (unless (zwanenzang--outcome-refused outcome)
+      (zwanenzang--push-scope root outcome)
+      (when (and (not (zwanenzang--outcome-refused outcome))
+                 (not (zwanenzang--null (alist-get 'error sync)))
+                 (null (zwanenzang--outcome-problems outcome)))
+        (zwanenzang--remember-dependencies (zwanenzang--outcome-pull outcome))))))
+
 (defun zwanenzang--sync-scope (root)
   "Run the CLI's sync, a pull and a push on the scope at ROOT; report the result."
-  (let ((outcome (zwanenzang--outcome-create))
-        (dir (with-current-buffer (marker-buffer root) (zwanenzang--scope-directory root))))
-    (let ((sync (alist-get 'sync (funcall zwanenzang--call dir '("sync")))))
-      (zwanenzang--note-sync outcome sync)
-      (zwanenzang--pull-into outcome root)
-      (unless (zwanenzang--outcome-refused outcome)
-        (zwanenzang--push-scope root outcome)
-        (when (and (not (zwanenzang--outcome-refused outcome))
-                   (not (zwanenzang--null (alist-get 'error sync)))
-                   (null (zwanenzang--outcome-problems outcome)))
-          (zwanenzang--remember-dependencies (zwanenzang--outcome-pull outcome)))))
+  (let ((outcome (zwanenzang--outcome-create)))
+    (zwanenzang--sync-into outcome root)
     (zwanenzang--report-outcome "synced" root outcome)))
 
 ;;;###autoload
@@ -4502,18 +4506,116 @@ scopes, do nothing."
              (user-error "zwanenzang: not archived: unfinished tickets below this heading: %s. Finish them, cancel them or move them out first"
                          (string-join open ", ")))))))))
 
+(defvar zwanenzang--archive-synced nil
+  "While an archive command runs, a list whose tail holds the synced roots.
+Nil outside one.  Bulk archiving calls `org-archive-subtree' once per
+subtree; this keeps it to one sync per scope.")
+
+(defun zwanenzang--archive-sync (root)
+  "Sync the scope at ROOT before archiving from it; signal if that fails.
+The tracker must hold the scope's edits first: the closing status the
+archive sends is checked against the tracker's tree, not the buffer's."
+  (let ((outcome (zwanenzang--outcome-create)))
+    (condition-case err
+        (zwanenzang--sync-into outcome root)
+      (error
+       (user-error "zwanenzang: not archived: sync failed: %s" (error-message-string err))))
+    (zwanenzang--report-outcome "synced" root outcome)
+    (when (zwanenzang--outcome-refused outcome)
+      (user-error "zwanenzang: not archived: sync refused: %s"
+                  (zwanenzang--outcome-refused outcome)))))
+
+(defun zwanenzang--archive-sync-once (root)
+  "Sync the scope at ROOT unless this archive command already did."
+  (unless (seq-some (lambda (done) (equal done root)) (cdr zwanenzang--archive-synced))
+    (zwanenzang--archive-sync root)
+    (when zwanenzang--archive-synced
+      (push root (cdr zwanenzang--archive-synced)))))
+
+(defun zwanenzang--archive-roots (start end)
+  "Markers at the scope roots a bulk archive between START and END can touch.
+That is the scope holding START and every scope root before END."
+  (let ((outer (save-excursion
+                 (goto-char start)
+                 (and (not (org-before-first-heading-p))
+                      (ignore-errors (zwanenzang--scope-root))))))
+    (delq nil (cons outer
+                    (seq-filter (lambda (root)
+                                  (and (< start root end) (not (equal root outer))))
+                                (zwanenzang--scope-roots))))))
+
+(defun zwanenzang--archive-sync-range (find-done)
+  "Sync the scopes a looping archive call can touch.
+FIND-DONE is `org-archive-subtree's argument; without it, the region is
+archived."
+  (pcase-let ((`(,start . ,end)
+               (cond ((not find-done) (cons (region-beginning) (region-end)))
+                     ((org-at-heading-p)
+                      (cons (point) (zwanenzang--subtree-end (point))))
+                     (t (cons (point-min) (point-max))))))
+    (dolist (root (org-with-wide-buffer (zwanenzang--archive-roots start end)))
+      (zwanenzang--archive-sync-once root))))
+
+(defun zwanenzang--archive-sync-heading ()
+  "Sync the scope of the heading at point, then move to that heading again.
+The pull can rewrite the buffer, so the heading is found again by its
+marker, or by its id when the marker no longer lands on it.  Outside
+scopes, do nothing."
+  (let ((root (ignore-errors (org-with-wide-buffer (zwanenzang--scope-root)))))
+    (when root
+      (org-back-to-heading t)
+      (let ((marker (zwanenzang--heading-marker))
+            (id (org-entry-get nil "ZWANENZANG_ID")))
+        (zwanenzang--archive-sync-once root)
+        (goto-char marker)
+        (org-back-to-heading t)
+        (when (and id (not (equal id (org-entry-get nil "ZWANENZANG_ID"))))
+          (goto-char (or (org-with-wide-buffer (org-find-property "ZWANENZANG_ID" id))
+                         (user-error "zwanenzang: not archived: %s is gone after the sync" id))))
+        (set-marker marker nil)
+        (let ((conflicted (zwanenzang--archive-conflicts (point))))
+          (when conflicted
+            (user-error "zwanenzang: not archived: conflicts to resolve first: %s"
+                        (string-join conflicted ", "))))))))
+
+(defun zwanenzang--archive-conflicts (start)
+  "Labels of the headings in the subtree at START that carry the conflict tag.
+Their Org side was not pushed; archiving would leave it only in the archive."
+  (save-excursion
+    (goto-char start)
+    (let ((end (zwanenzang--subtree-end start))
+          labels)
+      (while (< (point) end)
+        (when (member zwanenzang-conflict-tag (org-get-tags nil t))
+          (push (zwanenzang--heading-label) labels))
+        (outline-next-heading))
+      (nreverse labels))))
+
 (defun zwanenzang--org-archive-subtree (original &rest args)
-  "Run ORIGINAL with ARGS unless the subtree holds unfinished tickets.
+  "Sync, then run ORIGINAL with ARGS unless the subtree holds unfinished tickets.
 `org-archive-hook' runs after Org has copied the subtree, too late to
-refuse, so the check runs here.  Org's agenda, region and find-done
-archiving all call `org-archive-subtree' once per subtree, so the calls
-that only loop over subtrees are not checked themselves."
-  (unless (or (and (org-region-active-p) org-loop-over-headlines-in-active-region)
+refuse, so the sync and the check run here.  Org's agenda, region and
+find-done archiving all call `org-archive-subtree' once per subtree, so
+the calls that only loop over subtrees sync the scopes they can touch up
+front, before the loop reads positions, and are not checked themselves."
+  (let ((zwanenzang--archive-synced (or zwanenzang--archive-synced (list 'synced))))
+    (when (derived-mode-p 'org-mode)
+      (if (or (and (org-region-active-p) org-loop-over-headlines-in-active-region)
               (member (car args) '((4) (16))))
-    (zwanenzang--archive-refuse-open))
-  (apply original args))
+          (zwanenzang--archive-sync-range (car args))
+        (zwanenzang--archive-sync-heading)
+        (zwanenzang--archive-refuse-open)))
+    (apply original args)))
+
+(defun zwanenzang--archive-command (original &rest args)
+  "Run ORIGINAL with ARGS as one archive command, syncing each scope once.
+For the agenda's commands that archive several entries."
+  (let ((zwanenzang--archive-synced (or zwanenzang--archive-synced (list 'synced))))
+    (apply original args)))
 
 (advice-add 'org-archive-subtree :around #'zwanenzang--org-archive-subtree)
+(advice-add 'org-agenda-bulk-action :around #'zwanenzang--archive-command)
+(advice-add 'org-agenda-archive-with :around #'zwanenzang--archive-command)
 
 ;;;; Unarchive
 

@@ -314,6 +314,21 @@ subtree to an archive file where it is outside any scope, so to the client an
 archived ticket is simply absent. Rules:
 
 - Absence from scope is never a deletion. No prompt, no event.
+- Archiving in a scope syncs it first, as `zwanenzang-sync` does (CLI
+  `sync`, pull, push), before the check below and before Org copies
+  anything. The closing status the hook sends is checked against the
+  tracker's tree: a `PROJ` ticket whose children were just refiled out
+  in Org would be refused while the refile is not pushed. The sync is
+  reported like `zwanenzang-sync`. If it fails or the scope is refused,
+  or a heading in the subtree is left in conflict, nothing is archived
+  and the error says why. An unreachable remote is not a failure: the
+  push lands in the local clone, which is what the hook reads. The pull
+  can rewrite the buffer, so the heading is found again by its marker,
+  or by its `ZWANENZANG_ID` when the marker no longer lands on it.
+  Archiving several subtrees in one command syncs each scope once:
+  region and find-done archiving sync the scopes they can reach before
+  Org's loop starts, and the agenda's bulk and region archiving sync a
+  scope at its first subtree. Outside scopes nothing is synced.
 - Archiving a subtree that holds an unfinished ticket below the archived
   heading is refused before Org moves anything: nothing reaches the
   archive file and no events are written. Every ticket heading strictly
@@ -341,10 +356,11 @@ archived ticket is simply absent. Rules:
   removing the original. The hook sends one atomic batch for all identified
   ticket headings moved within that scope (including children of grouping
   headings): each ticket's closing status, then `archive`. It never creates
-  tickets, pushes other edits, pulls, rewrites keywords or saves Org files.
-  Locally edited title, priority, tags, dependencies, related tickets, parent, description and
-  named documents are listed per ticket in the report as not pushed: those
-  edits remain only in the Org archive. Push before archiving to publish them.
+  tickets, pushes other edits, pulls, rewrites keywords or saves Org files;
+  the sync before it has pushed them. Locally edited title, priority, tags,
+  dependencies, related tickets, parent, description and named documents
+  that still differ from the last sync are listed per ticket in the report
+  as not pushed: those edits remain only in the Org archive.
 - Foreign/duplicate identities, tombstones, invalid keyword maps, no mapped
   first done keyword, tracker/priority mismatch or CLI refusal leave the
   whole batch unwritten. Archiving a scope root or a subtree containing a
@@ -524,9 +540,11 @@ Decided 2026-11-07 for the first Emacs implementation.
 
 ### Activation and calls
 
-- Sync runs through explicit interactive commands: no minor mode or timers.
-  Loading the client installs the Org archive hook and the
-  `org-archive-subtree` advice described above.
+- Sync runs through explicit interactive commands, archiving included: no
+  minor mode or timers. Loading the client installs the Org archive hook,
+  the `org-archive-subtree` advice described above, and advice on
+  `org-agenda-bulk-action` and `org-agenda-archive-with` that makes each
+  of them one archive command.
   It also installs a global Org completion-blocker hook for the dependency
   UI below; only this blocker is gated by inherited `ZWANENZANG` and never
   calls the CLI. The `org-add-note` and show-branches advice below are
