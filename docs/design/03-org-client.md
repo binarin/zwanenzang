@@ -541,8 +541,9 @@ Decided 2026-11-07 for the first Emacs implementation.
   `zwanenzang-unarchive`, `zwanenzang-adopt-foreign`,
   `zwanenzang-resolve-duplicate`, `zwanenzang-open`, and
   `zwanenzang-add-dependency` / `zwanenzang-remove-dependency` (see
-  Dependencies) and `zwanenzang-add-related` / `zwanenzang-remove-related`
-  (see Related tickets).
+  Dependencies), `zwanenzang-add-related` / `zwanenzang-remove-related`
+  (see Related tickets) and `zwanenzang-refile-to-epic` (see Epics and
+  execution plans).
 - Deferred to milestone 5: per-heading operations and doctor across files.
   TRAMP execution and the archive hook are implemented.
 
@@ -1308,6 +1309,12 @@ client keeps a related link back to the epic.
   epic's number and how many headings move; the hook reads the record.
   An error while linking is reported as a message and never stops the
   refile. Setting `zwanenzang-link-epic-on-refile` to nil disables both.
+- `zwanenzang-refile-to-epic` sends the ticket at point back: it refiles
+  the nearest ticket heading under one of the epics among its related
+  tickets, found by number among the scope's headings in the same buffer
+  (not nested scopes). With several it asks with completion; with none
+  it says so and changes nothing. The related link stays. It is not bound
+  to a key.
 
 ## Priority and attention queue
 

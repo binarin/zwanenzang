@@ -725,5 +725,42 @@ ticket, then PROJ headings outside any scope.")
         (with-current-buffer obuf (set-buffer-modified-p nil))
         (kill-buffer obuf)))))
 
+(ert-deftest zwanenzang-refile-to-epic-moves-the-ticket-back ()
+  (zwanenzang-dependency-test--with-epics
+    (zwanenzang-dependency-test--refile "Ticket" "Plan")
+    ;; From the child's body: the command acts on the nearest ticket.
+    (goto-char (org-find-property "ZWANENZANG_ID" "T"))
+    (zwanenzang-dependency-test--choosing (ert-fail "prompted")
+      (zwanenzang-refile-to-epic))
+    (should (equal (zwanenzang-dependency-test--parent "T") "Epic A"))
+    (should (equal (zwanenzang-dependency-test--parent "C") "Ticket"))
+    (should (equal (zwanenzang-dependency-test--related "T") "ZZ-1"))))
+
+(ert-deftest zwanenzang-refile-to-epic-asks-among-several-epics ()
+  (zwanenzang-dependency-test--with-epics
+    (zwanenzang-dependency-test--refile "Ticket" "Plan")
+    (goto-char (org-find-property "ZWANENZANG_ID" "T"))
+    ;; A plan, a plain ticket and an unknown number are not epics.
+    (org-entry-put nil "ZWANENZANG_RELATED" "zz-0002 ZZ-1 ZZ-3 ZZ-9 ZZ-99")
+    (zwanenzang-dependency-test--choosing "ZZ-2 Epic B"
+      (zwanenzang-refile-to-epic)
+      (should (equal (all-completions "" table) '("ZZ-1 Epic A" "ZZ-2 Epic B"))))
+    (should (equal (zwanenzang-dependency-test--parent "T") "Epic B"))
+    (should (equal (zwanenzang-dependency-test--related "T")
+                   "zz-0002 ZZ-1 ZZ-3 ZZ-9 ZZ-99"))))
+
+(ert-deftest zwanenzang-refile-to-epic-without-epic-changes-nothing ()
+  (zwanenzang-dependency-test--with-epics
+    (goto-char (org-find-property "ZWANENZANG_ID" "R"))
+    (org-entry-put nil "ZWANENZANG_RELATED" "ZZ-3")
+    (let ((before (buffer-string))
+          (inhibit-message t))
+      (zwanenzang-dependency-test--choosing (ert-fail "prompted")
+        (should (equal (zwanenzang-refile-to-epic)
+                       "zwanenzang: ZZ-9 Plain has no related epic in this scope")))
+      (should (equal (buffer-string) before)))
+    (goto-char (zwanenzang-dependency-test--title-pos "Scope"))
+    (should-error (zwanenzang-refile-to-epic) :type 'user-error)))
+
 (provide 'zwanenzang-dependency-test)
 ;;; zwanenzang-dependency-test.el ends here

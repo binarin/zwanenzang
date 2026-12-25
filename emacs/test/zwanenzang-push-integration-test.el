@@ -1405,7 +1405,15 @@ Returns (CALL . COUNTER), COUNTER a cons whose car counts the applies."
         ;; Plan to plan adds nothing.
         (refile other)
         (zwanenzang-test-at-root #'zwanenzang-push)
-        (should (equal (alist-get 'related (zwanenzang-test-show trk task)) (list epic)))))))
+        (should (equal (alist-get 'related (zwanenzang-test-show trk task)) (list epic)))
+        ;; Back to the epic; the link stays.
+        (zwanenzang-test-goto task)
+        (zwanenzang-refile-to-epic)
+        (should (equal (zwanenzang-test-parent-heading task) "Epic"))
+        (zwanenzang-test-at-root #'zwanenzang-push)
+        (let ((shown (zwanenzang-test-show trk task)))
+          (should (equal (alist-get 'related shown) (list epic)))
+          (should (equal (alist-get 'parent shown) epic)))))))
 
 (ert-deftest zwanenzang-related-edits-on-both-ends-push-without-conflict ()
   (zwanenzang-test-with-remote-scope (net trk buf zwanenzang-test--push-org)
