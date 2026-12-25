@@ -1215,7 +1215,7 @@ SUMMARY may be nil for a reference the tracker does not know."
         (user-error "zwanenzang: no ticket chosen"))))
 
 (defun zwanenzang--dependency-context ()
-  "The ticket heading at point for a dependency command, with its tracker.
+  "The ticket heading at point for an editing command, with its tracker.
 Return (HEADING ID SUMMARIES): a marker at the heading, its ticket id,
 and a fresh hash table of every ticket the scope's tracker knows."
   (let* ((root (zwanenzang--root-at-point))
@@ -1243,17 +1243,16 @@ Adding any of them as a prerequisite of ID would make a cycle."
           (setq queue (append (gethash next reverse) queue)))))
     seen))
 
-(defun zwanenzang--dependency-candidates (id refs known)
-  "Tickets in KNOWN that ticket ID may newly depend on, as (TEXT . SUMMARY).
-REFS are its current prerequisites.  Left out are ID itself, REFS,
-unnumbered, archived and tombstoned tickets, and those that depend on ID,
-which would make a cycle.  Done tickets stay.  Sorted by number."
-  (let ((cycle (zwanenzang--dependents-of id known))
-        (current (mapcar #'zwanenzang--ticket-ref-normalize refs))
+(defun zwanenzang--ref-candidates (excluded refs known)
+  "Tickets in KNOWN that may be added to REFS, as (TEXT . SUMMARY).
+Left out are the ids in the hash set EXCLUDED, REFS compared by number,
+and unnumbered, archived and tombstoned tickets.  Done tickets stay.
+Sorted by number."
+  (let ((current (mapcar #'zwanenzang--ticket-ref-normalize refs))
         candidates)
     (maphash
      (lambda (other summary)
-       (when (and (not (gethash other cycle))
+       (when (and (not (gethash other excluded))
                   (integerp (alist-get 'number summary))
                   (not (eq (alist-get 'archived summary) t))
                   (not (eq (alist-get 'tombstoned summary) t))
@@ -1264,55 +1263,67 @@ which would make a cycle.  Done tickets stay.  Sorted by number."
     (sort candidates (lambda (a b) (zwanenzang--ticket-ref< (alist-get 'display (cdr a))
                                                             (alist-get 'display (cdr b)))))))
 
-(defun zwanenzang--dependency-tokens (heading)
-  "The words of HEADING's ZWANENZANG_DEPENDS_ON, as written."
+(defun zwanenzang--ref-tokens (heading property)
+  "The words of HEADING's PROPERTY, as written."
   (org-with-wide-buffer
-   (split-string (or (org-entry-get heading "ZWANENZANG_DEPENDS_ON") ""))))
+   (split-string (or (org-entry-get heading property) ""))))
 
-(defun zwanenzang--dependency-write (heading tokens)
-  "Set HEADING's ZWANENZANG_DEPENDS_ON to TOKENS, or remove it when empty.
+(defun zwanenzang--ref-write (heading property tokens)
+  "Set HEADING's PROPERTY to TOKENS, or remove it when empty.
 TOKENS are sorted by number; one already there keeps its spelling."
   (let ((tokens (sort (copy-sequence tokens) #'zwanenzang--ticket-ref<)))
     (org-with-wide-buffer
      (goto-char heading)
      (if tokens
-         (org-entry-put nil "ZWANENZANG_DEPENDS_ON" (string-join tokens " "))
-       (org-entry-delete nil "ZWANENZANG_DEPENDS_ON")))))
+         (org-entry-put nil property (string-join tokens " "))
+       (org-entry-delete nil property)))))
 
-;;;###autoload
-(defun zwanenzang-add-dependency ()
-  "Make the ticket at point depend on another ticket of its tracker.
-The nearest ticket heading at or above point gets the chosen ticket's
-number in ZWANENZANG_DEPENDS_ON; nothing else changes, and the next
-push sends it.  Candidates are the tracker's numbered, active tickets
-that are not already prerequisites and would not make a cycle; done
-tickets are offered too."
-  (interactive)
+(defun zwanenzang--ref-add (heading property ref)
+  "Add ticket number REF to HEADING's PROPERTY unless it is there.
+Return non-nil when the property changed."
+  (let ((tokens (zwanenzang--ref-tokens heading property))
+        (ref (zwanenzang--ticket-ref-normalize ref)))
+    (unless (member ref (mapcar #'zwanenzang--ticket-ref-normalize tokens))
+      (zwanenzang--ref-write heading property (append tokens (list ref)))
+      t)))
+
+(defun zwanenzang--ref-remove (heading property ref)
+  "Remove every spelling of ticket number REF from HEADING's PROPERTY.
+Return non-nil when the property changed."
+  (let* ((tokens (zwanenzang--ref-tokens heading property))
+         (ref (zwanenzang--ticket-ref-normalize ref))
+         (kept (seq-remove (lambda (token)
+                             (equal (zwanenzang--ticket-ref-normalize token) ref))
+                           tokens)))
+    (unless (equal kept tokens)
+      (zwanenzang--ref-write heading property kept)
+      t)))
+
+(defun zwanenzang--ref-add-command (property candidates-fn prompt done)
+  "Add a ticket chosen with PROMPT to PROPERTY of the ticket at point.
+CANDIDATES-FN is called with the ticket's id, the property's tokens and
+the tracker's summaries, and returns the candidates.  DONE formats the
+message from the ticket's and the chosen ticket's labels."
   (pcase-let* ((`(,heading ,id ,known) (zwanenzang--dependency-context))
-               (tokens (zwanenzang--dependency-tokens heading))
-               (candidates (zwanenzang--dependency-candidates id tokens known)))
+               (tokens (zwanenzang--ref-tokens heading property))
+               (candidates (funcall candidates-fn id tokens known)))
     (unless candidates
-      (user-error "zwanenzang: no ticket to add as a prerequisite"))
-    (let* ((choice (zwanenzang--dependency-read "Add prerequisite: " candidates))
-           (ref (zwanenzang--ticket-ref-normalize (alist-get 'display (cdr choice)))))
-      (zwanenzang--dependency-write heading (append tokens (list ref)))
-      (message "zwanenzang: %s now depends on %s; push to send it"
-               (alist-get 'display (gethash id known)) (car choice)))))
+      (user-error "zwanenzang: no ticket to add"))
+    (let ((choice (zwanenzang--dependency-read prompt candidates)))
+      (zwanenzang--ref-add heading property (alist-get 'display (cdr choice)))
+      (message done (alist-get 'display (gethash id known)) (car choice)))))
 
-;;;###autoload
-(defun zwanenzang-remove-dependency ()
-  "Remove one prerequisite from the ticket at point.
-Offers the numbers in the nearest ticket heading's ZWANENZANG_DEPENDS_ON,
-with titles the tracker knows.  Every spelling of the chosen number is
-removed; when none is left, so is the property.  The next push sends it."
-  (interactive)
+(defun zwanenzang--ref-remove-command (property none prompt done)
+  "Remove a ticket chosen with PROMPT from PROPERTY of the ticket at point.
+Offers the numbers in the property, with titles the tracker knows.  NONE
+formats the error for an empty property from the ticket's label, and
+DONE the message from the ticket's and the chosen ticket's labels."
   (pcase-let* ((`(,heading ,id ,known) (zwanenzang--dependency-context))
-               (tokens (zwanenzang--dependency-tokens heading))
+               (tokens (zwanenzang--ref-tokens heading property))
                (by-number (make-hash-table :test #'equal))
                (candidates nil))
     (unless tokens
-      (user-error "zwanenzang: %s has no prerequisites"
-                  (alist-get 'display (gethash id known))))
+      (user-error none (alist-get 'display (gethash id known))))
     (maphash (lambda (_ summary)
                (puthash (zwanenzang--ticket-ref-normalize (alist-get 'display summary))
                         summary by-number))
@@ -1325,15 +1336,37 @@ removed; when none is left, so is the property.  The next push sends it."
               candidates)))
     (setq candidates (nreverse candidates))
     (let* ((choice (zwanenzang--dependency-read
-                    "Remove prerequisite: "
-                    (mapcar (lambda (c) (cons (car c) (cddr c))) candidates)))
+                    prompt (mapcar (lambda (c) (cons (car c) (cddr c))) candidates)))
            (ref (cadr (assoc (car choice) candidates))))
-      (zwanenzang--dependency-write
-       heading (seq-remove (lambda (token)
-                             (equal (zwanenzang--ticket-ref-normalize token) ref))
-                           tokens))
-      (message "zwanenzang: %s no longer depends on %s; push to send it"
-               (alist-get 'display (gethash id known)) (car choice)))))
+      (zwanenzang--ref-remove heading property ref)
+      (message done (alist-get 'display (gethash id known)) (car choice)))))
+
+;;;###autoload
+(defun zwanenzang-add-dependency ()
+  "Make the ticket at point depend on another ticket of its tracker.
+The nearest ticket heading at or above point gets the chosen ticket's
+number in ZWANENZANG_DEPENDS_ON; nothing else changes, and the next
+push sends it.  Candidates are the tracker's numbered, active tickets
+that are not already prerequisites and would not make a cycle; done
+tickets are offered too."
+  (interactive)
+  (zwanenzang--ref-add-command
+   "ZWANENZANG_DEPENDS_ON"
+   (lambda (id tokens known)
+     (zwanenzang--ref-candidates (zwanenzang--dependents-of id known) tokens known))
+   "Add prerequisite: " "zwanenzang: %s now depends on %s; push to send it"))
+
+;;;###autoload
+(defun zwanenzang-remove-dependency ()
+  "Remove one prerequisite from the ticket at point.
+Offers the numbers in the nearest ticket heading's ZWANENZANG_DEPENDS_ON,
+with titles the tracker knows.  Every spelling of the chosen number is
+removed; when none is left, so is the property.  The next push sends it."
+  (interactive)
+  (zwanenzang--ref-remove-command
+   "ZWANENZANG_DEPENDS_ON" "zwanenzang: %s has no prerequisites"
+   "Remove prerequisite: " "zwanenzang: %s no longer depends on %s; push to send it"))
+
 
 ;;;; Sync state
 
