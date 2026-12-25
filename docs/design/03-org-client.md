@@ -530,7 +530,8 @@ Decided 2026-11-07 for the first Emacs implementation.
   It also installs a global Org completion-blocker hook for the dependency
   UI below; only this blocker is gated by inherited `ZWANENZANG` and never
   calls the CLI. The `org-add-note` and show-branches advice below are
-  installed the same way.
+  installed the same way, and so are the `org-refile` advice and
+  `org-after-refile-insert-hook` function of Epics and execution plans.
 - CLI calls are synchronous: `call-process-region` for local scopes,
   `process-file` over tramp.
 - First commands: `zwanenzang-pull`, `zwanenzang-push` and
@@ -1278,6 +1279,35 @@ ordering and no completion rule: there is no blocker hook for them.
   property without the CLI, for code such as refile hooks. It returns
   non-nil when the property changed and refuses a non-number, the
   heading's own number and a heading without `ZWANENZANG_ID`.
+
+## Epics and execution plans
+
+Decided 2026-12-25. An epic is a ticket heading tagged `PROJ` and
+`zwanenzang-epic-tag` (`EPIC`); an execution plan is one tagged `PROJ`
+and `zwanenzang-plan-tag` (`CUR`). Both tag names are user options; the
+tags are ordinary Org tags on the heading itself, not inherited ones.
+Work is pulled from an epic into a plan by refiling it in Org, and the
+client keeps a related link back to the epic.
+
+- Refiling a ticket heading so that its nearest `PROJ` ancestor in the
+  scope changes from an epic to a plan adds the epic's number to the
+  ticket's `ZWANENZANG_RELATED` through `zwanenzang-add-related-ref`; the
+  next push sends it. A plain heading inside the plan counts as the plan.
+  Plan to plan, epic to epic, plan to epic and moves with no `PROJ`
+  ancestor on either side add nothing.
+- Only the moved headings are linked, not tickets below them. A region
+  refile moves several sibling subtrees; each top-level ticket heading in
+  it is linked.
+- Nothing happens for a heading without `ZWANENZANG_ID`, an epic without a
+  published number, a heading outside a scope, or a target outside the
+  source's tracker, whether in this file or another. Copies
+  (`org-refile-copy`, `C-3`, `org-refile-keep`) add nothing; `C-u` and `C-u C-u` only move point.
+- `org-after-refile-insert-hook` runs at the new location and gets
+  nothing about the old one. An `:around` advice on `org-refile`
+  therefore records, before the move, the scope's tracker location, the
+  epic's number and how many headings move; the hook reads the record.
+  An error while linking is reported as a message and never stops the
+  refile. Setting `zwanenzang-link-epic-on-refile` to nil disables both.
 
 ## Priority and attention queue
 
