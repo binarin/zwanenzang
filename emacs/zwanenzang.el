@@ -4037,19 +4037,23 @@ to the `*zwanenzang*' buffer."
                        (or (not (marker-buffer marker)) (= marker root))))
                    zwanenzang--dependency-snapshots))))))
 
+(defun zwanenzang--sync-into (outcome root)
+  "Run the CLI's sync, a pull and a push on the scope at ROOT into OUTCOME."
+  (let* ((dir (with-current-buffer (marker-buffer root) (zwanenzang--scope-directory root)))
+         (sync (alist-get 'sync (funcall zwanenzang--call dir '("sync")))))
+    (zwanenzang--note-sync outcome sync)
+    (zwanenzang--pull-into outcome root)
+    (unless (zwanenzang--outcome-refused outcome)
+      (zwanenzang--push-scope root outcome)
+      (when (and (not (zwanenzang--outcome-refused outcome))
+                 (not (zwanenzang--null (alist-get 'error sync)))
+                 (null (zwanenzang--outcome-problems outcome)))
+        (zwanenzang--remember-dependencies (zwanenzang--outcome-pull outcome))))))
+
 (defun zwanenzang--sync-scope (root)
   "Run the CLI's sync, a pull and a push on the scope at ROOT; report the result."
-  (let ((outcome (zwanenzang--outcome-create))
-        (dir (with-current-buffer (marker-buffer root) (zwanenzang--scope-directory root))))
-    (let ((sync (alist-get 'sync (funcall zwanenzang--call dir '("sync")))))
-      (zwanenzang--note-sync outcome sync)
-      (zwanenzang--pull-into outcome root)
-      (unless (zwanenzang--outcome-refused outcome)
-        (zwanenzang--push-scope root outcome)
-        (when (and (not (zwanenzang--outcome-refused outcome))
-                   (not (zwanenzang--null (alist-get 'error sync)))
-                   (null (zwanenzang--outcome-problems outcome)))
-          (zwanenzang--remember-dependencies (zwanenzang--outcome-pull outcome)))))
+  (let ((outcome (zwanenzang--outcome-create)))
+    (zwanenzang--sync-into outcome root)
     (zwanenzang--report-outcome "synced" root outcome)))
 
 ;;;###autoload
