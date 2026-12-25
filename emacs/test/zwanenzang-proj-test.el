@@ -122,5 +122,31 @@
     (should-not (zwanenzang--plan-changes plan))
     (should (equal (length (zwanenzang--plan-lines plan)) 2))))
 
+(ert-deftest zwanenzang-archive-a-project-right-after-refiling-its-children ()
+  ;; The tracker checks the closing status against its own tree, so the
+  ;; refile has to reach it first; the archive syncs to get it there.
+  (zwanenzang-test-with-remote-scope (net trk buf zwanenzang-test--push-org)
+    (pcase-let ((`(,proj ,child ,grandchild) (zwanenzang-test--proj-tree trk))
+                (icebox (zwanenzang-test-create trk "Icebox")))
+      (zwanenzang-test-pull)
+      (zwanenzang--move-subtree (zwanenzang-test-goto child) (zwanenzang-test-goto icebox))
+      (zwanenzang-test-goto proj)
+      (let (warnings)
+        (cl-letf (((symbol-function 'display-warning)
+                   (lambda (&rest args) (push args warnings))))
+          (zwanenzang-test--archive))
+        (should-not warnings))
+      (should-not (org-find-property "ZWANENZANG_ID" proj))
+      (should (equal (zwanenzang-test-parent-heading child) "Icebox"))
+      (let ((shown (zwanenzang-test-show trk proj)))
+        (should (equal (alist-get 'status shown) "done"))
+        (should (eq (alist-get 'archived shown) t)))
+      (should (equal (alist-get 'parent (zwanenzang-test-show trk child)) icebox))
+      (should (equal (alist-get 'parent (zwanenzang-test-show trk grandchild)) child))
+      (dolist (id (list child grandchild))
+        (let ((shown (zwanenzang-test-show trk id)))
+          (should (equal (alist-get 'status shown) "todo"))
+          (should (eq (alist-get 'archived shown) :false)))))))
+
 (provide 'zwanenzang-proj-test)
 ;;; zwanenzang-proj-test.el ends here

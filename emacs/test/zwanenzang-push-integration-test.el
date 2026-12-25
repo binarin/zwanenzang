@@ -646,6 +646,12 @@
         (with-current-buffer buf (set-buffer-modified-p nil))
         (kill-buffer buf)))))
 
+(defun zwanenzang-test--archive-unsynced ()
+  "Archive at point like `zwanenzang-test--archive', without the sync first.
+For the archive hook's own refusals, which a sync would otherwise preempt."
+  (cl-letf (((symbol-function 'zwanenzang--archive-sync) #'ignore))
+    (zwanenzang-test--archive)))
+
 (ert-deftest zwanenzang-archive-after-pull-matches-native-visibility ()
   (dolist (org-fold-core-style '(overlays text-properties))
     (dolist (failure '(nil refusal quit))
@@ -706,7 +712,7 @@
                       (if failure :false t)))
           (should (eq (alist-get 'archived (zwanenzang-test-show trk later)) :false)))))))
 
-(ert-deftest zwanenzang-archive-closes-subtree-without-pushing-other-edits ()
+(ert-deftest zwanenzang-archive-syncs-other-edits-before-closing-subtree ()
   (zwanenzang-test-with-remote-scope (net trk buf zwanenzang-test--push-org)
     (let* ((top (zwanenzang-test-create trk "Top"))
            (kid (zwanenzang-test-create trk "Kid"))
@@ -728,16 +734,14 @@
                    (lambda (&rest args) (push args warnings))))
           (zwanenzang-test--archive))
         (should-not warnings))
-      (let ((report (zwanenzang-test-report)))
-        (should (string-match-p "not pushed: title, description, document plan" report))
-        (should (string-match-p "edits remain only in the Org archive" report)))
-      (should (equal (zwanenzang-test--doc-text trk top "plan") "Original plan"))
+      (should-not (string-match-p "not pushed" (zwanenzang-test-report)))
+      (should (equal (zwanenzang-test--doc-text trk top "plan") "Unsynced plan\n"))
       (should-not (org-find-property "ZWANENZANG_ID" top))
       (should-not (org-find-property "ZWANENZANG_ID" kid))
       (dolist (id (list top kid))
         (should (eq (alist-get 'archived (zwanenzang-test-show trk id)) t)))
       (should (equal (alist-get 'status (zwanenzang-test-show trk top)) "done"))
-      (should (equal (alist-get 'title (zwanenzang-test-show trk top)) "Top"))
+      (should (equal (alist-get 'title (zwanenzang-test-show trk top)) "Unsynced title"))
       (should (equal (alist-get 'status (zwanenzang-test-show trk kid)) "cncl"))
       (should (eq (alist-get 'archived (zwanenzang-test-show trk other)) :false))
       ;; Ordinary pulls must not rediscover archived tickets.
@@ -825,7 +829,7 @@
           ;; it; closed, the hook sees the root and refuses it.
           (goto-char (zwanenzang--scope-root))
           (let ((before (buffer-string)))
-            (should-error (zwanenzang-test--archive) :type 'user-error)
+            (should-error (zwanenzang-test--archive-unsynced) :type 'user-error)
             (should (equal before (buffer-string))))
           (zwanenzang-test-goto id)
           (org-todo "DONE")
@@ -833,7 +837,7 @@
         (let ((before (zwanenzang-test-head trk)))
           (cl-letf (((symbol-function 'display-warning)
                      (lambda (&rest args) (push args warnings))))
-            (zwanenzang-test--archive))
+            (zwanenzang-test--archive-unsynced))
           (should warnings)
           (should (string-match-p (if nested "nested scope" "scope root")
                                   (nth 1 (car warnings))))
@@ -854,7 +858,7 @@
                                       org-priority-default)))
           (cl-letf (((symbol-function 'display-warning)
                      (lambda (&rest args) (push args warnings))))
-            (zwanenzang-test--archive))
+            (zwanenzang-test--archive-unsynced))
           (should warnings)
           (should (equal before (zwanenzang-test-head trk))))))))
 
@@ -890,7 +894,7 @@
         (let ((before (zwanenzang-test-git trk "rev-parse" "HEAD")))
           (cl-letf (((symbol-function 'display-warning)
                      (lambda (&rest args) (push args warnings))))
-            (zwanenzang-test--archive))
+            (zwanenzang-test--archive-unsynced))
           (should warnings)
           (should (equal before (zwanenzang-test-git trk "rev-parse" "HEAD"))))))))
 
@@ -915,13 +919,77 @@
     (let ((id (zwanenzang-test-create trk "Ticket")) warnings)
       (zwanenzang-test-at-root #'zwanenzang-pull)
       (zwanenzang-test-goto id)
-      (let ((zwanenzang--call (lambda (&rest _) (signal 'quit nil))))
+      (let ((zwanenzang--call
+             (lambda (dir args &optional input)
+               (if (equal args '("apply")) (signal 'quit nil)
+                 (zwanenzang-test-call dir args input)))))
         (cl-letf (((symbol-function 'display-warning)
                    (lambda (&rest args) (push args warnings))))
           (zwanenzang-test--archive)))
       (should warnings)
       (should-not (org-find-property "ZWANENZANG_ID" id))
       (should (eq (alist-get 'archived (zwanenzang-test-show trk id)) :false)))))
+
+(ert-deftest zwanenzang-archive-stops-when-the-sync-fails ()
+  ;; A refused scope, a failed push and a conflict on the heading: nothing
+  ;; reaches the archive file and the tracker does not archive the ticket.
+  (pcase-dolist (`(,failure ,message)
+                 '((tracker "sync refused: .*another-tracker")
+                   (apply "sync failed: simulated refusal")
+                   (conflict "conflicts to resolve first: ZZ-1 Ticket")))
+    (zwanenzang-test-with-remote-scope (net trk buf zwanenzang-test--push-org)
+      (let ((id (zwanenzang-test-create trk "Ticket"))
+            (zwanenzang--call
+             (lambda (dir args &optional input)
+               (if (and (eq failure 'apply) (equal args '("apply")))
+                   (user-error "simulated refusal")
+                 (zwanenzang-test-call dir args input)))))
+        (zwanenzang-test-at-root #'zwanenzang-pull)
+        (zwanenzang-test-goto id)
+        (pcase failure
+          ('tracker (org-entry-put (zwanenzang--scope-root) "ZWANENZANG_TRACKER"
+                                   "another-tracker"))
+          ('apply (zwanenzang-test--edit-title id "Edited"))
+          ('conflict (zwanenzang-test-cli trk "tombstone" id)))
+        (zwanenzang-test-goto id)
+        (let ((before (buffer-string))
+              (head (zwanenzang-test-head trk))
+              (archive (concat buffer-file-name "_archive")))
+          (let ((err (should-error (zwanenzang-test--archive) :type 'user-error)))
+            (should (string-match-p (concat "not archived: " message) (cadr err))))
+          ;; Only the refused scope is not pulled into the buffer.
+          (when (eq failure 'tracker)
+            (should (equal before (buffer-string))))
+          (should (org-find-property "ZWANENZANG_ID" id))
+          (should-not (file-exists-p archive))
+          (should (equal head (zwanenzang-test-head trk)))
+          (should (eq (alist-get 'archived (zwanenzang-test-show trk id)) :false)))))))
+
+(ert-deftest zwanenzang-archive-syncs-once-per-command ()
+  (zwanenzang-test-with-remote-scope (net trk buf zwanenzang-test--push-org)
+    (let* ((first (zwanenzang-test-create trk "First"))
+           (second (zwanenzang-test-create trk "Second"))
+           (syncs 0)
+           (zwanenzang--call
+            (lambda (dir args &optional input)
+              (when (equal args '("sync")) (cl-incf syncs))
+              (zwanenzang-test-call dir args input))))
+      (zwanenzang-test-at-root #'zwanenzang-pull)
+      (zwanenzang-test--edit-title second "Second, edited")
+      ;; Org fails to reveal context in a region it emptied, so one
+      ;; heading outside the scope stays in it.
+      (zwanenzang-test-append "* Notes\n")
+      (let ((org-loop-over-headlines-in-active-region 'start-level)
+            (transient-mark-mode t))
+        (set-mark (zwanenzang-test-goto first))
+        (goto-char (point-max))
+        (activate-mark)
+        (zwanenzang-test--archive))
+      (should (= syncs 1))
+      (dolist (id (list first second))
+        (should-not (org-find-property "ZWANENZANG_ID" id))
+        (should (eq (alist-get 'archived (zwanenzang-test-show trk id)) t)))
+      (should (equal (alist-get 'title (zwanenzang-test-show trk second)) "Second, edited")))))
 
 (ert-deftest zwanenzang-archive-outside-scope-does-not-call-cli ()
   (with-temp-buffer

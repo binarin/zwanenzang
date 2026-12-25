@@ -2,9 +2,10 @@
 
 ;;; Commentary:
 
-;; The check that runs before `org-archive-subtree' moves anything.  A
-;; stand-in for the CLI answers `list --all'; the tracker directory is an
-;; empty disposable one, and Org's archive hook is off, so nothing is sent.
+;; The sync and the check that run before `org-archive-subtree' moves
+;; anything.  A stand-in for the CLI answers `list --all', the sync is
+;; recorded rather than run, the tracker directory is an empty disposable
+;; one, and Org's archive hook is off, so nothing is sent.
 
 ;;; Code:
 
@@ -32,8 +33,9 @@ leaf ticket; then headings outside any scope.  %s is the tracker.")
 (defmacro zwanenzang-test--with-archive-scope (statuses &rest body)
   "Run BODY in a visited Org file whose scope's tracker knows STATUSES.
 STATUSES is an alist of ticket id and tracker status, or `unreadable'
-for a CLI that fails.  `calls' holds the CLI arguments seen.  Org's
-archive hook is off and archives go to a sibling file."
+for a CLI that fails.  `calls' holds the CLI arguments seen, `synced'
+the scope names synced before archiving.  Org's archive hook is off and
+archives go to a sibling file."
   (declare (indent 1) (debug (form body)))
   `(zwanenzang-test-with-dir dir
      (let* ((tracker (expand-file-name "tracker" dir))
@@ -42,6 +44,7 @@ archive hook is off and archives go to a sibling file."
             (org-archive-hook nil)
             (org-archive-save-context-info nil)
             (calls nil)
+            (synced nil)
             (statuses ,statuses)
             (zwanenzang--call
              (lambda (_dir args &optional _input)
@@ -57,7 +60,10 @@ archive hook is off and archives go to a sibling file."
        (with-temp-file file (insert (format zwanenzang-test--archive-org tracker)))
        (setq buf (find-file-noselect file))
        (unwind-protect
-           (with-current-buffer buf ,@body)
+           (cl-letf (((symbol-function 'zwanenzang--archive-sync)
+                      (lambda (root)
+                        (push (org-with-wide-buffer (zwanenzang--scope-name root)) synced))))
+             (with-current-buffer buf ,@body))
          (dolist (b (list buf (get-file-buffer (concat file "_archive"))))
            (when (buffer-live-p b)
              (with-current-buffer b (set-buffer-modified-p nil))
@@ -138,7 +144,45 @@ archive hook is off and archives go to a sibling file."
     (should-not calls)
     (with-current-buffer (zwanenzang-test--archive-file)
       (goto-char (point-min))
-      (should (re-search-forward "TODO Step" nil t)))))
+      (should (re-search-forward "TODO Step" nil t)))
+    (should-not synced)))
+
+(ert-deftest zwanenzang-archive-syncs-the-scope-first ()
+  (zwanenzang-test--with-archive-scope '(("L" . "agnt"))
+    (zwanenzang-test--archive-goto "Leaf")
+    (org-archive-subtree)
+    (should (equal synced '("Project")))
+    ;; The next command syncs again.
+    (zwanenzang-test--archive-goto "Kid")
+    (org-todo "DONE")
+    (zwanenzang-test--archive-goto "Parent")
+    (org-archive-subtree)
+    (should-not (org-find-property "ZWANENZANG_ID" "P"))
+    (should (equal synced '("Project" "Project")))))
+
+(ert-deftest zwanenzang-archive-refused-sync-leaves-the-subtree ()
+  (zwanenzang-test--with-archive-scope '(("L" . "agnt"))
+    (cl-letf (((symbol-function 'zwanenzang--archive-sync)
+               (lambda (_root) (user-error "zwanenzang: not archived: sync refused: synthetic"))))
+      (should (string-match-p "sync refused: synthetic"
+                              (zwanenzang-test--archive-refused "Leaf"))))
+    (should-not calls)))
+
+(ert-deftest zwanenzang-archive-finds-the-heading-again-after-the-sync ()
+  ;; A pull that inserts and rewrites text around the heading: the archive
+  ;; still takes the heading it was asked for.
+  (zwanenzang-test--with-archive-scope '(("L" . "agnt"))
+    (cl-letf (((symbol-function 'zwanenzang--archive-sync)
+               (lambda (_root)
+                 (save-excursion
+                   (zwanenzang-test--archive-goto "Leaf")
+                   (delete-region (point) (zwanenzang--subtree-end (point)))
+                   (insert "** TODO Pulled\n:PROPERTIES:\n:ZWANENZANG_ID: N\n:END:\n"
+                           "** TODO Leaf\n:PROPERTIES:\n:ZWANENZANG_ID: L\n:END:\n")))))
+      (zwanenzang-test--archive-goto "Leaf")
+      (org-archive-subtree))
+    (should-not (org-find-property "ZWANENZANG_ID" "L"))
+    (should (org-find-property "ZWANENZANG_ID" "N"))))
 
 ;; Region and find-done archiving loop over subtrees by calling
 ;; `org-archive-subtree' again, so each subtree is checked by itself.
@@ -154,7 +198,26 @@ archive hook is off and archives go to a sibling file."
       (let ((before (buffer-string)))
         (should-error (org-archive-subtree) :type 'user-error)
         (should (equal before (buffer-string))))
-      (should-not (zwanenzang-test--archive-file)))))
+      (should-not (zwanenzang-test--archive-file))
+      (should (equal synced '("Project"))))))
+
+(ert-deftest zwanenzang-archive-region-syncs-each-scope-once ()
+  ;; Two subtrees of one scope and one outside any: one sync.
+  (zwanenzang-test--with-archive-scope '(("O" . "done") ("L" . "agnt"))
+    (zwanenzang-test--archive-goto "Draft")
+    (org-todo "DONE")
+    (let ((org-loop-over-headlines-in-active-region 'start-level)
+          (transient-mark-mode t))
+      (zwanenzang-test--archive-goto "Grouping")
+      (set-mark (point))
+      (goto-char (point-max))
+      (activate-mark)
+      (org-archive-subtree))
+    (should (equal synced '("Project")))
+    (dolist (id '("O" "L"))
+      (should-not (org-find-property "ZWANENZANG_ID" id)))
+    (goto-char (point-min))
+    (should-not (re-search-forward "Chore" nil t))))
 
 (ert-deftest zwanenzang-archive-check-runs-for-find-done ()
   ;; At the scope root, C-u offers each child without open TODO items.
@@ -172,6 +235,7 @@ archive hook is off and archives go to a sibling file."
                 ((symbol-function 'y-or-n-p) #'always))
         (org-archive-subtree '(4)))
       (should (equal checked '("Leaf")))
+      (should (equal synced '("Project")))
       (should-not (org-find-property "ZWANENZANG_ID" "L"))
       (should (org-find-property "ZWANENZANG_ID" "K")))))
 
