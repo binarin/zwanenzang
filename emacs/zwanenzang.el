@@ -1026,10 +1026,30 @@ Refs that are not number syntax sort after numbers, as strings."
           (nb nil)
           (t (string< a b)))))
 
+(defun zwanenzang--ref-set (property)
+  "The ticket numbers in the entry's PROPERTY, normalized as a sorted set."
+  (sort (delete-dups (mapcar #'zwanenzang--ticket-ref-normalize
+                             (split-string (or (org-entry-get nil property) ""))))
+        #'zwanenzang--ticket-ref<))
+
 (defun zwanenzang--dependency-refs ()
   "The entry's prerequisite numbers, normalized as a sorted set."
-  (sort (delete-dups (mapcar #'zwanenzang--ticket-ref-normalize
-                             (split-string (or (org-entry-get nil "ZWANENZANG_DEPENDS_ON") ""))))
+  (zwanenzang--ref-set "ZWANENZANG_DEPENDS_ON"))
+
+(defun zwanenzang--related-refs ()
+  "The entry's related ticket numbers, normalized as a sorted set."
+  (zwanenzang--ref-set "ZWANENZANG_RELATED"))
+
+(defun zwanenzang--related-displays (ticket known)
+  "TICKET's related tickets with a published number, resolved through KNOWN.
+A related ticket without a number cannot be written in the property, so
+it is left out until it has one; push never removes such a link."
+  (sort (delq nil (mapcar (lambda (id)
+                            (let ((target (and known (gethash id known))))
+                              (and (integerp (alist-get 'number target))
+                                   (zwanenzang--ticket-ref-normalize
+                                    (alist-get 'display target)))))
+                          (alist-get 'related ticket)))
         #'zwanenzang--ticket-ref<))
 
 (defun zwanenzang--dependency-base (sync &rest candidates)
@@ -1175,13 +1195,14 @@ Pull rewrites headings directly and therefore never runs this hook."
                                "no tracker snapshot")))
                nil))))))))
 
-;;;; Editing dependencies
+;;;; Editing dependencies and related tickets
 
-;; The commands below only edit the heading's ZWANENZANG_DEPENDS_ON; the
-;; next push sends it, like a hand edit.  Candidates come from a fresh
-;; `list --all' and read "NUMBER Title", so ordinary completion styles
-;; match either; status, kind and tags are an annotation, which
-;; completion UIs such as marginalia show for any category.
+;; The commands below only edit the heading's ZWANENZANG_DEPENDS_ON or
+;; ZWANENZANG_RELATED; the next push sends it, like a hand edit.
+;; Candidates come from a fresh `list --all' and read "NUMBER Title", so
+;; ordinary completion styles match either; status, kind and tags are an
+;; annotation, which completion UIs such as marginalia show for any
+;; category.
 
 (defun zwanenzang--dependency-annotation (summary)
   "The completion annotation for ticket SUMMARY: status, kind and tags."
@@ -1367,6 +1388,49 @@ removed; when none is left, so is the property.  The next push sends it."
    "ZWANENZANG_DEPENDS_ON" "zwanenzang: %s has no prerequisites"
    "Remove prerequisite: " "zwanenzang: %s no longer depends on %s; push to send it"))
 
+;;;###autoload
+(defun zwanenzang-add-related ()
+  "Relate the ticket at point to another ticket of its tracker.
+The nearest ticket heading at or above point gets the chosen ticket's
+number in ZWANENZANG_RELATED; nothing else changes, and the next push
+sends it.  Candidates are the tracker's numbered, active tickets other
+than this one that are not already related; done tickets are offered too."
+  (interactive)
+  (zwanenzang--ref-add-command
+   "ZWANENZANG_RELATED"
+   (lambda (id tokens known)
+     (let ((self (make-hash-table :test #'equal)))
+       (puthash id t self)
+       (zwanenzang--ref-candidates self tokens known)))
+   "Add related ticket: " "zwanenzang: %s is now related to %s; push to send it"))
+
+;;;###autoload
+(defun zwanenzang-remove-related ()
+  "Remove one related ticket from the ticket at point.
+Offers the numbers in the nearest ticket heading's ZWANENZANG_RELATED,
+with titles the tracker knows.  Every spelling of the chosen number is
+removed; when none is left, so is the property.  The next push sends it."
+  (interactive)
+  (zwanenzang--ref-remove-command
+   "ZWANENZANG_RELATED" "zwanenzang: %s has no related tickets"
+   "Remove related ticket: " "zwanenzang: %s is no longer related to %s; push to send it"))
+
+(defun zwanenzang-add-related-ref (heading ref)
+  "Add ticket number REF to the ZWANENZANG_RELATED of the ticket at HEADING.
+HEADING is a marker or position at a ticket heading, one with
+ZWANENZANG_ID.  REF is a number such as ZZ-42; one already there in any
+spelling is not added again.  Nothing is sent and the CLI is not called:
+the next push sends the link.  Return non-nil when the property changed."
+  (unless (zwanenzang--ticket-number ref)
+    (error "zwanenzang: %S is not a ticket number" ref))
+  (org-with-wide-buffer
+   (unless (org-entry-get heading "ZWANENZANG_ID")
+     (error "zwanenzang: not a ticket heading"))
+   (when (equal (zwanenzang--ticket-ref-normalize ref)
+                (let ((own (org-entry-get heading "ZWANENZANG_NUMBER")))
+                  (and own (zwanenzang--ticket-ref-normalize own))))
+     (error "zwanenzang: a ticket cannot be related to itself")))
+  (zwanenzang--ref-add heading "ZWANENZANG_RELATED" ref))
 
 ;;;; Sync state
 
@@ -1375,7 +1439,8 @@ removed; when none is left, so is the property.  The next push sends it."
 ;; heading had then (they differ when the parent has no heading in scope).
 ;; "-" is none; a missing key is unknown.
 
-(defconst zwanenzang--sync-keys '(status title priority scheduled tags depends parent nest))
+(defconst zwanenzang--sync-keys
+  '(status title priority scheduled tags depends related parent nest))
 
 (defun zwanenzang--parse-sync (value)
   "Parse a ZWANENZANG_SYNC VALUE into an alist; \"-\" becomes nil."
@@ -2038,6 +2103,20 @@ conflicting fields, or `blocked' when the tracker status has no keyword."
                                  (and remote (string-join remote " ")))))
           (user-error
            (push (list "dependencies" (error-message-string err) nil) conflicts)))
+        (let* ((local (zwanenzang--related-refs))
+               (remote (zwanenzang--related-displays ticket (zwanenzang--pull-known pull)))
+               ;; No baseline yet means the empty set, as for dependencies.
+               (base (if fresh (zwanenzang--tags-hash local)
+                       (let ((b (zwanenzang--sync-get sync 'related)))
+                         (if (eq b :unknown) (zwanenzang--tags-hash nil) b))))
+               (decision (zwanenzang--merge (zwanenzang--tags-hash local) base
+                                            (zwanenzang--tags-hash remote))))
+          (when (or (settle "related" decision
+                            "tracker related tickets skipped; Org related kept"
+                            (if remote (string-join remote " ") "(none)")
+                            'related (zwanenzang--tags-hash remote))
+                    (eq decision 'same))
+            (zwanenzang--put "ZWANENZANG_RELATED" (and remote (string-join remote " ")))))
         (pcase-let ((`(,conflict ,parent ,nested) (zwanenzang--pull-parent pull ticket nest sync)))
           (if conflict
               (push conflict conflicts)
@@ -2140,6 +2219,7 @@ Sync state and conflict notes are left out."
           (plist-get heading :priority)
           (zwanenzang--planning-raw "SCHEDULED")
           (zwanenzang--dependency-refs)
+          (zwanenzang--related-refs)
           (zwanenzang--tracker-tags (plist-get heading :tags))
           (zwanenzang--segments-text segments)
           (seq-filter (lambda (s) (and (member (nth 2 s) zwanenzang--tail-drawers)
@@ -3358,6 +3438,7 @@ In a note buffer the note is still aborted.  See
   changes                               ; newest first
   news                                  ; (MARKER . CHANGE INDEX) of creates
   revived                               ; markers of headings being unarchived
+  mirrors                               ; (MARKER OP NUMBER), see `zwanenzang--plan-add-mirrors'
   lines)                                ; report lines, newest first
 
 (defun zwanenzang--plan-add (plan op ref data)
@@ -3433,6 +3514,25 @@ TICKET and TEXTS are as in `zwanenzang--plan-doc'."
             (goto-char (cdr doc))
             (zwanenzang--plan-doc plan ref name ticket texts))))))))
 
+(defun zwanenzang--plan-resolve (number known what)
+  "The id of the ticket with NUMBER among the summaries KNOWN.
+Never silently drop a malformed or unknown reference from a push: refuse
+before apply, so no other field is partially written.  WHAT names the
+reference in the error."
+  (let ((parsed (zwanenzang--ticket-number number))
+        matches)
+    (when (and known parsed)
+      (maphash (lambda (id summary)
+                 (when (and (integerp (alist-get 'number summary))
+                            (equal parsed (zwanenzang--ticket-number
+                                           (alist-get 'display summary))))
+                   (push id matches)))
+               known))
+    (unless (= (length matches) 1)
+      (user-error "zwanenzang: %s: unknown or ambiguous %s %s"
+                  (zwanenzang--heading-label) what number))
+    (car matches)))
+
 (defun zwanenzang--plan-fields (plan heading ref entry map targets &optional known)
   "Add to PLAN what differs from sync state on HEADING, a scanned heading at point.
 REF names its ticket in the request.  ENTRY is its read result, nil for a
@@ -3486,28 +3586,36 @@ summaries for resolving dependency numbers, including absent prerequisites."
     (let* ((refs (zwanenzang--dependency-refs))
            (base (zwanenzang--dependency-base sync refs)))
       (when (zwanenzang--edited-p (zwanenzang--tags-hash refs) base (null refs))
-        (let (local)
-          ;; Never silently drop malformed/unknown references from a push.
-          ;; Refuse before apply, so no other field is partially written.
-          (dolist (number refs)
-            (let ((parsed (zwanenzang--ticket-number number))
-                  matches)
-              (when (and known parsed)
-                (maphash (lambda (id summary)
-                           (when (and (integerp (alist-get 'number summary))
-                                      (equal parsed (zwanenzang--ticket-number
-                                                     (alist-get 'display summary))))
-                             (push id matches)))
-                         known))
-              (unless (= (length matches) 1)
-                (user-error "zwanenzang: %s: unknown or ambiguous prerequisite %s"
-                            (zwanenzang--heading-label) number))
-              (push (car matches) local)))
-          (let ((remote (alist-get 'depends_on ticket)))
-            (dolist (id (seq-difference remote local #'equal))
-              (zwanenzang--plan-add plan "undepend" ref `((to . ,id))))
-            (dolist (id (seq-difference local remote #'equal))
-              (zwanenzang--plan-add plan "depend" ref `((to . ,id))))))))
+        (let ((local (mapcar (lambda (number)
+                               (zwanenzang--plan-resolve number known "prerequisite"))
+                             refs))
+              (remote (alist-get 'depends_on ticket)))
+          (dolist (id (seq-difference remote local #'equal))
+            (zwanenzang--plan-add plan "undepend" ref `((to . ,id))))
+          (dolist (id (seq-difference local remote #'equal))
+            (zwanenzang--plan-add plan "depend" ref `((to . ,id)))))))
+    (let ((refs (zwanenzang--related-refs)))
+      (when (zwanenzang--edited-p (zwanenzang--tags-hash refs)
+                                  (zwanenzang--sync-get sync 'related) (null refs))
+        (let ((local (mapcar (lambda (number)
+                               (let ((id (zwanenzang--plan-resolve number known
+                                                                   "related ticket")))
+                                 (when (equal id ref)
+                                   (user-error "zwanenzang: %s: a ticket cannot be related to itself"
+                                               (zwanenzang--heading-label)))
+                                 (when (eq (alist-get 'tombstoned (gethash id known)) t)
+                                   (user-error "zwanenzang: %s: related ticket %s is tombstoned"
+                                               (zwanenzang--heading-label) number))
+                                 id))
+                             refs))
+              ;; Org cannot show a ticket without a number, so its link stays.
+              (remote (seq-filter (lambda (id)
+                                    (integerp (alist-get 'number (and known (gethash id known)))))
+                                  (alist-get 'related ticket))))
+          (dolist (id (seq-difference remote local #'equal))
+            (zwanenzang--plan-add plan "unrelate" ref `((to . ,id))))
+          (dolist (id (seq-difference local remote #'equal))
+            (zwanenzang--plan-add plan "relate" ref `((to . ,id)))))))
     ;; Parent goes by nesting, and only a change in nesting sends it: a
     ;; ticket parked in the inbox keeps its tracker parent.
     (let ((base (zwanenzang--sync-get sync 'nest))
@@ -3550,6 +3658,7 @@ Unless something blocks it, which is reported.  MAP and TARGETS are as in
   (pcase (alist-get 'op change)
     ((or "tag" "untag") "tags")
     ((or "depend" "undepend") "dependencies")
+    ((or "relate" "unrelate") "related")
     ("doc" (let ((name (alist-get 'name (alist-get 'data change))))
              (if (equal name "description") name (format "document %s" name))))
     (op op)))
@@ -3670,6 +3779,43 @@ repeats until none is.  Creates are left to the CLI."
                                  (if summary (zwanenzang--label summary) (funcall label key)))
                                zwanenzang-proj-tag (cadr refused))))))
 
+;; A relation is symmetric, so a relate or unrelate sent for one heading
+;; changes the other ticket's set too.  When the other ticket's heading
+;; has an unpushed related edit of its own, the pull after the push would
+;; see both sides changed and report a conflict the push itself caused;
+;; mirroring the change into that heading's property avoids it.  A heading
+;; without its own edit is left to that pull, which applies the tracker's
+;; set.  The two ends never ask for opposite changes: each one's plan is
+;; the difference from the same read, where the pair is either related
+;; for both or for neither.
+
+(defun zwanenzang--plan-add-mirrors (plan headings targets known)
+  "Record in PLAN the related changes to mirror into other headings.
+HEADINGS are the scanned headings, TARGETS the ids that are not pushed
+and KNOWN the tracker's summaries.  A new ticket has no number to
+write, so it is not mirrored."
+  (let ((markers (make-hash-table :test #'equal)))
+    (dolist (h headings)
+      (when (and (plist-get h :id) (not (gethash (plist-get h :id) targets)))
+        (puthash (plist-get h :id) (plist-get h :marker) markers)))
+    (dolist (change (zwanenzang--plan-changes plan))
+      (let* ((op (alist-get 'op change))
+             (from (alist-get 'ticket change))
+             (summary (and known (stringp from) (gethash from known)))
+             (marker (gethash (alist-get 'to (alist-get 'data change)) markers)))
+        (when (and (member op '("relate" "unrelate"))
+                   marker
+                   (integerp (alist-get 'number summary))
+                   (save-excursion
+                     (goto-char marker)
+                     (let ((refs (zwanenzang--related-refs))
+                           (sync (zwanenzang--parse-sync (org-entry-get nil "ZWANENZANG_SYNC"))))
+                       (zwanenzang--edited-p (zwanenzang--tags-hash refs)
+                                             (zwanenzang--sync-get sync 'related)
+                                             (null refs)))))
+          (push (list marker op (alist-get 'display summary))
+                (zwanenzang--plan-mirrors plan)))))))
+
 (defun zwanenzang--plan-push (headings blocked entries map &optional known)
   "The plan of one push, comparing Org with a read; the buffer is not changed.
 HEADINGS is from `zwanenzang--scan-all', BLOCKED from
@@ -3711,13 +3857,15 @@ tracker ids to summaries for resolving dependency numbers."
            (t
             (zwanenzang--plan-fields plan h id entry map targets known))))))
     (zwanenzang--plan-proj plan entries known)
+    (zwanenzang--plan-add-mirrors plan headings targets known)
     ;; Remove old edges before adding replacements, avoiding transient cycles.
     ;; Creates remain first and in order: their change-index references stay valid.
     (setf (zwanenzang--plan-changes plan)
           (reverse (cl-stable-sort (reverse (zwanenzang--plan-changes plan)) #'<
                                   :key (lambda (change)
                                          (pcase (alist-get 'op change)
-                                           ("create" 0) ("undepend" 1) (_ 2))))))
+                                           ("create" 0) ((or "undepend" "unrelate") 1)
+                                           (_ 2))))))
     plan))
 
 (defun zwanenzang--written-fields (changes results)
@@ -3759,6 +3907,10 @@ file; nothing else does."
     (save-excursion
       (goto-char marker)
       (zwanenzang--drop-archive-properties)))
+  (pcase-dolist (`(,marker ,op ,number) (zwanenzang--plan-mirrors plan))
+    (if (equal op "relate")
+        (zwanenzang--ref-add marker "ZWANENZANG_RELATED" number)
+      (zwanenzang--ref-remove marker "ZWANENZANG_RELATED" number)))
   (when (zwanenzang--plan-news plan)
     (if buffer-file-name
         (progn
@@ -4179,10 +4331,12 @@ Compare with saved sync hashes, without compiling or sending a push."
          (title (plist-get shown :title))
          (tags (zwanenzang--tracker-tags (plist-get shown :tags)))
          (depends (zwanenzang--dependency-refs))
+         (related (zwanenzang--related-refs))
          fields)
     (dolist (field `((title ,(zwanenzang--hash title) ,(string-empty-p title))
                      (tags ,(zwanenzang--tags-hash tags) ,(null tags))
-                     (depends ,(zwanenzang--tags-hash depends) ,(null depends))))
+                     (depends ,(zwanenzang--tags-hash depends) ,(null depends))
+                     (related ,(zwanenzang--tags-hash related) ,(null related))))
       (when (zwanenzang--edited-p (nth 1 field)
                                  (if (eq (car field) 'depends)
                                      (zwanenzang--dependency-base sync depends)

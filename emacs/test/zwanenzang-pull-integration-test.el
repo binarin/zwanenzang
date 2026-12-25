@@ -503,6 +503,7 @@
                         (priority . "-1") (scheduled . nil)
                         (tags . ,(zwanenzang--tags-hash '("a" "b" "c")))
                         (depends . ,(zwanenzang--tags-hash nil))
+                        (related . ,(zwanenzang--tags-hash nil))
                         (parent . nil) (nest . nil))))))))
 
 (ert-deftest zwanenzang-pull-leaves-archived-and-flags-tombstoned ()

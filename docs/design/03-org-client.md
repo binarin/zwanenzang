@@ -82,7 +82,7 @@ Mapping between heading and ticket:
 | body text before the first subheading | document `description` |
 | links in a read-only generated drawer, opening document buffers | named documents |
 | a read-only drawer or subtree | comments, newest first |
-| properties | number, dependencies (`ZWANENZANG_DEPENDS_ON`, editable) |
+| properties | number, dependencies (`ZWANENZANG_DEPENDS_ON`, editable), related tickets (`ZWANENZANG_RELATED`, editable) |
 | read-only generated drawers | prerequisites, dependents, relations, branches, MRs |
 
 ### Number prefix
@@ -225,7 +225,7 @@ happens to it.
 
 For every ticket in scope, compare the heading with its sync state and emit
 events for what differs: keyword to `status`, title, priority cookie,
-`SCHEDULED:` date, parent from nesting, tags, dependencies, description and documents as new versions with the synced version as
+`SCHEDULED:` date, parent from nesting, tags, dependencies, related tickets, description and documents as new versions with the synced version as
 `base`. Then publish and pull once more so numbers and cursors land.
 
 Push always succeeds for the human. If an agent changed the same field in
@@ -342,7 +342,7 @@ archived ticket is simply absent. Rules:
   ticket headings moved within that scope (including children of grouping
   headings): each ticket's closing status, then `archive`. It never creates
   tickets, pushes other edits, pulls, rewrites keywords or saves Org files.
-  Locally edited title, priority, tags, dependencies, parent, description and
+  Locally edited title, priority, tags, dependencies, related tickets, parent, description and
   named documents are listed per ticket in the report as not pushed: those
   edits remain only in the Org archive. Push before archiving to publish them.
 - Foreign/duplicate identities, tombstones, invalid keyword maps, no mapped
@@ -540,7 +540,8 @@ Decided 2026-11-07 for the first Emacs implementation.
   `zwanenzang-unarchive`, `zwanenzang-adopt-foreign`,
   `zwanenzang-resolve-duplicate`, `zwanenzang-open`, and
   `zwanenzang-add-dependency` / `zwanenzang-remove-dependency` (see
-  Dependencies).
+  Dependencies) and `zwanenzang-add-related` / `zwanenzang-remove-related`
+  (see Related tickets).
 - Deferred to milestone 5: per-heading operations and doctor across files.
   TRAMP execution and the archive hook are implemented.
 
@@ -560,7 +561,7 @@ standard Org `ID` is only filled in when missing, as described above.
   and `ZWANENZANG_DESC_HASH`. `ZWANENZANG_SYNC` is a compact snapshot of
   the last synced fields, for example `status=agnt title=<hash>
   priority=65 scheduled=2026-12-03_10:00 tags=<hash> depends=<hash>
-  parent=<id> nest=<id>` (exact form under Pull below). It
+  related=<hash> parent=<id> nest=<id>` (exact form under Pull below). It
   stores the tracker status, so an `agnt` shown as NEXT stays `agnt`.
 - Inline named document, the old form pull migrates away: a subheading
   with `ZWANENZANG_DOC: <name>`, `ZWANENZANG_VERSION` and
@@ -767,8 +768,9 @@ never call the CLI or modify the buffer. Setting
   per kind with the references as sub-items; an empty kind is left out,
   and a drawer with nothing in it is not written. No properties carry
   these: a property drawer holds one value per key, and a drawer can be
-  rendered freely. `ZWANENZANG_DEPENDS_ON` stays the only editable
-  dependency input; the relations drawer repeats it as links.
+  rendered freely. `ZWANENZANG_DEPENDS_ON` and `ZWANENZANG_RELATED` stay
+  the only editable inputs for dependencies and related tickets; the
+  relations drawer repeats them as links.
 - A ticket reference is `[[zwanenzang:<id>][NUMBER KEYWORD Title]]`, the
   keyword the scope's keyword map shows for the ticket's status (the
   status itself when the map has none), sorted by number. An archived or
@@ -815,7 +817,7 @@ tracker.
   vocabulary, is reported and ignored. Without the property, each TODO
   keyword maps the status of the same name, ignoring case.
 - Field by field, for status, title, priority, scheduled date, tags,
-  dependencies, parent and description: the remote value applies when Org still shows the
+  dependencies, related tickets, parent and description: the remote value applies when Org still shows the
   value as last synced; Org's value stays when only Org changed; when
   both changed, Org's value stays, the heading gets `zz_conflict` and
   the skipped remote value goes in the conflict drawer. A field with no
@@ -828,7 +830,8 @@ tracker.
   what this pull could not apply, and disappear once Org agrees with the
   tracker (by hand, or after a push).
 - `ZWANENZANG_SYNC` is `status=<status> title=<hash> priority=<n>
-  scheduled=<value> tags=<hash> depends=<hash> parent=<id> nest=<id>`,
+  scheduled=<value> tags=<hash> depends=<hash> related=<hash> parent=<id>
+  nest=<id>`,
   `-` for none (priority writes `-1`). `scheduled` is the normalised
   value with `_` for each blank, so the snapshot stays one token per
   field; see "Scheduled date". `nest` is the ticket heading the
@@ -1228,6 +1231,53 @@ scope's tracker and refuse a heading that tracker does not know.
 - The blocker and snapshot rules above are unchanged: no CLI completion
   vetoes, implicit terminal-status vocabulary, automatic status changes,
   any-of dependencies, triggers, cascading reopening or cross-tracker lookup.
+
+## Related tickets
+
+Decided 2026-12-25. A ticket heading's `ZWANENZANG_RELATED` holds the
+numbers of its related tickets, the counterpart of `ZWANENZANG_DEPENDS_ON`
+for the tracker's undirected `relate`. It is a whitespace-separated list
+of ticket numbers of the same tracker, compared like dependency numbers
+(prefix ignoring case, number as an integer). Related tickets carry no
+ordering and no completion rule: there is no blocker hook for them.
+
+- Pull reconciles the set as one field, with the hash of the normalized,
+  sorted number set in `ZWANENZANG_SYNC` as `related=`, under the same
+  rules as dependencies: a remote-only change applies, an Org-only change
+  is kept, both is a conflict that keeps Org and puts the skipped remote
+  numbers in the conflict drawer. A missing `related=` means the empty
+  set, so the first pull after an upgrade fills the property. Pull writes
+  the tracker's unpadded form when Org holds the same set in another
+  spelling.
+- A related ticket without a published number cannot be written in the
+  property. Pull leaves it out of the set rather than raising a conflict
+  (dependencies do raise one): relate is symmetric, so a new ticket
+  related to an existing one would otherwise put a conflict on the
+  existing ticket's heading until the next publish. Once numbered it
+  arrives as a remote change. Push never sends `unrelate` for such a
+  ticket.
+- Push sends the difference between the edited Org set and its own read
+  as batch `relate` / `unrelate`, removals before additions, Org winning
+  over concurrent tracker edits. Unknown or ambiguous numbers, the
+  ticket's own number and a tombstoned ticket refuse the whole push before
+  apply. A new heading may list published tickets.
+- Symmetry: a `relate A B` changes B's set too. B's heading, when in the
+  scope, follows on the pull after the push if it has no related edit of
+  its own. If it has one, the push writes the change into B's property
+  as well, keeping its spelling, so that pull does not report a conflict
+  the push itself caused. The two ends of a pair never ask for opposite
+  changes, since both are compared with the same read. A new ticket has
+  no number to write and is left to a later pull.
+- `zwanenzang-add-related` and `zwanenzang-remove-related` work like the
+  dependency commands: they act on the nearest ticket heading, read a fresh
+  `list --all`, offer `NUMBER Title` candidates with the status, kind and
+  tags annotation, and only edit the property. Add offers every numbered,
+  active ticket except the ticket itself and its current related tickets;
+  there is no cycle rule.
+- `zwanenzang-add-related-ref` adds one number to a given ticket heading's
+  property without the CLI, for code such as refile hooks. It returns
+  non-nil when the property changed and refuses a non-number, the
+  heading's own number and a heading without `ZWANENZANG_ID`.
 
 ## Priority and attention queue
 

@@ -397,5 +397,146 @@
     (zwanenzang-dependency-test--choosing (ert-fail "prompted")
       (should-error (zwanenzang-remove-dependency) :type 'user-error))))
 
+;;;; Related tickets
+
+(ert-deftest zwanenzang-add-related-offers-other-tickets ()
+  (zwanenzang-dependency-test--with-tracker
+    (org-entry-put nil "ZWANENZANG_RELATED" "zz-0002")
+    (zwanenzang-dependency-test--choosing "ZZ-4 Direct dependent"
+      (search-forward "*** Notes")
+      (zwanenzang-add-related)
+      (should (equal calls '(("list" "--all"))))
+      ;; Self, current (padded) related tickets, unnumbered, archived and
+      ;; tombstoned tickets are left out; relations make no cycles, so
+      ;; dependents and prerequisites stay.
+      (should (equal (all-completions "" table)
+                     '("ZZ-1 First" "ZZ-4 Direct dependent" "ZZ-5 Indirect dependent"
+                       "ZZ-10 Tenth")))
+      (should (eq (completion-metadata-get (completion-metadata "" table nil) 'category)
+                  'zwanenzang-ticket)))
+    (zwanenzang-dependency-test--goto "C")
+    (should (equal (org-entry-get nil "ZWANENZANG_RELATED") "zz-0002 ZZ-4"))
+    (should (equal (org-entry-get nil "ZWANENZANG_DEPENDS_ON") "zz-0001"))))
+
+(ert-deftest zwanenzang-remove-related-offers-current-related-tickets ()
+  (zwanenzang-dependency-test--with-tracker
+    (org-entry-put nil "ZWANENZANG_RELATED" "zz-0002 ZZ-99 ZZ-2")
+    (zwanenzang-dependency-test--choosing "ZZ-2 Second"
+      (zwanenzang-remove-related)
+      (should (equal (all-completions "" table) '("ZZ-2 Second" "ZZ-99"))))
+    (should (equal (org-entry-get nil "ZWANENZANG_RELATED") "ZZ-99"))
+    (zwanenzang-dependency-test--choosing "ZZ-99"
+      (zwanenzang-remove-related))
+    (should-not (org-entry-get nil "ZWANENZANG_RELATED"))
+    (should (equal (org-entry-get nil "ZWANENZANG_DEPENDS_ON") "zz-0001"))
+    (zwanenzang-dependency-test--choosing (ert-fail "prompted")
+      (should-error (zwanenzang-remove-related) :type 'user-error))))
+
+(ert-deftest zwanenzang-add-related-ref-edits-the-given-heading-only ()
+  (zwanenzang-dependency-test--with-org
+    (let ((heading (point-marker))
+          (zwanenzang--call (lambda (&rest _) (ert-fail "called the CLI"))))
+      (goto-char (point-min))
+      (should (zwanenzang-add-related-ref heading "zz-0002"))
+      (should (= (point) (point-min)))
+      ;; Another spelling of a number already there adds nothing.
+      (should-not (zwanenzang-add-related-ref heading "ZZ-2"))
+      (should (zwanenzang-add-related-ref heading "ZZ-10"))
+      (should (equal (org-entry-get heading "ZWANENZANG_RELATED") "ZZ-2 ZZ-10"))
+      (should (equal (org-entry-get heading "ZWANENZANG_DEPENDS_ON") "ZZ-1 ZZ-2"))
+      (should-error (zwanenzang-add-related-ref heading "ZZ-3"))
+      (should-error (zwanenzang-add-related-ref heading "not a number"))
+      (should-error (zwanenzang-add-related-ref (point-min) "ZZ-1"))
+      (should (equal (org-entry-get heading "ZWANENZANG_RELATED") "ZZ-2 ZZ-10")))))
+
+(defconst zwanenzang-dependency-test--related-known
+  '(((id . "A") (number . 1) (display . "ZZ-1"))
+    ((id . "B") (number . 2) (display . "ZZ-2"))
+    ((id . "C") (number . 3) (display . "ZZ-3"))
+    ((id . "N") (number . :null) (display . "01M0N"))
+    ((id . "T") (number . 9) (display . "ZZ-9") (tombstoned . t)))
+  "Tracker summaries for the related push tests.")
+
+(defun zwanenzang-dependency-test--related-heading (id base &optional shown)
+  "Ticket heading ID whose related set was last synced as BASE.
+It shows SHOWN in ZWANENZANG_RELATED, or nothing."
+  (concat "** TODO " id "\n:PROPERTIES:\n:ZWANENZANG_ID: " id "\n"
+          (if shown (format ":ZWANENZANG_RELATED: %s\n" shown) "")
+          (format ":ZWANENZANG_SYNC: status=todo title=%s tags=%s related=%s parent=- nest=-\n"
+                  (zwanenzang--hash id) (zwanenzang--tags-hash nil)
+                  (zwanenzang--tags-hash base))
+          ":ZWANENZANG_DESC_HASH: " (zwanenzang--hash "") "\n:END:\n"))
+
+(defun zwanenzang-dependency-test--related-plan (headings related)
+  "The plan for ticket HEADINGS given the tracker's RELATED sets.
+RELATED is an alist of ticket id and related ids."
+  (with-temp-buffer
+    (insert "#+TODO: TODO | DONE\n* Root\n:PROPERTIES:\n:ZWANENZANG: /t\n:END:\n"
+            (apply #'concat headings))
+    (org-mode)
+    (goto-char (point-min))
+    (outline-next-heading)
+    (let* ((case-fold-search nil)
+           (root (zwanenzang--heading-marker))
+           (scanned (plist-get (zwanenzang--scan-all root) :headings))
+           (known (make-hash-table :test #'equal))
+           (entries (mapcar (lambda (h)
+                              (let ((id (plist-get h :id)))
+                                `((ticket (id . ,id) (display . ,id) (title . ,id)
+                                          (status . "todo") (tags) (parent . :null)
+                                          (related . ,(alist-get id related nil nil #'equal))
+                                          (archived . :false) (tombstoned . :false)
+                                          (documents)))))
+                            scanned)))
+      (dolist (summary zwanenzang-dependency-test--related-known)
+        (puthash (alist-get 'id summary) summary known))
+      (let ((plan (zwanenzang--plan-push scanned nil entries '(("todo" . "TODO")) known)))
+        (list (mapcar (lambda (c) (list (alist-get 'op c) (alist-get 'ticket c)
+                                        (alist-get 'to (alist-get 'data c))))
+                      (reverse (zwanenzang--plan-changes plan)))
+              (mapcar (lambda (m) (list (org-entry-get (nth 0 m) "ZWANENZANG_ID")
+                                        (nth 1 m) (nth 2 m)))
+                      (reverse (zwanenzang--plan-mirrors plan))))))))
+
+(ert-deftest zwanenzang-related-plan-sends-the-difference-and-keeps-unnumbered-links ()
+  ;; A had B and N, an unnumbered ticket Org cannot show; Org now lists C.
+  (pcase-let ((`(,changes ,mirrors)
+               (zwanenzang-dependency-test--related-plan
+                (list (zwanenzang-dependency-test--related-heading "A" '("ZZ-2") "zz-0003"))
+                '(("A" "B" "N") ("B" "A") ("N" "A")))))
+    (should (equal changes '(("unrelate" "A" "B") ("relate" "A" "C"))))
+    ;; B and C have no heading here: nothing to mirror.
+    (should-not mirrors))
+  ;; Unedited, the property is left to pull even when it differs.
+  (should-not (car (zwanenzang-dependency-test--related-plan
+                    (list (zwanenzang-dependency-test--related-heading "A" '("ZZ-2") "ZZ-2"))
+                    '(("A" "C"))))))
+
+(ert-deftest zwanenzang-related-plan-mirrors-into-edited-other-ends-only ()
+  ;; A adds B and C.  B has its own related edit, so it gets A as well;
+  ;; C has none and waits for the pull.
+  (pcase-let ((`(,changes ,mirrors)
+               (zwanenzang-dependency-test--related-plan
+                (list (zwanenzang-dependency-test--related-heading "A" nil "ZZ-2 ZZ-3")
+                      (zwanenzang-dependency-test--related-heading "B" nil "ZZ-3")
+                      (zwanenzang-dependency-test--related-heading "C" nil))
+                nil)))
+    (should (equal changes '(("relate" "A" "B") ("relate" "A" "C") ("relate" "B" "C"))))
+    (should (equal mirrors '(("B" "relate" "ZZ-1"))))))
+
+(ert-deftest zwanenzang-related-plan-refuses-what-the-tracker-would ()
+  (dolist (shown '("ZZ-1" "ZZ-9" "ZZ-77"))
+    (should-error (zwanenzang-dependency-test--related-plan
+                   (list (zwanenzang-dependency-test--related-heading "A" nil shown))
+                   nil)
+                  :type 'user-error)))
+
+(ert-deftest zwanenzang-related-displays-leave-out-unnumbered-tickets ()
+  (let ((known (make-hash-table :test #'equal)))
+    (dolist (summary zwanenzang-dependency-test--related-known)
+      (puthash (alist-get 'id summary) summary known))
+    (should (equal (zwanenzang--related-displays '((related "C" "N" "A")) known)
+                   '("ZZ-1" "ZZ-3")))))
+
 (provide 'zwanenzang-dependency-test)
 ;;; zwanenzang-dependency-test.el ends here
