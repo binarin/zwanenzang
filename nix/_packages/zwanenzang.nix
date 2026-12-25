@@ -25,8 +25,6 @@ rustPlatform.buildRustPackage {
   inherit (cargoToml.package) version;
   src = lib.fileset.toSource {
     root = ../..;
-    # scripts/check-version-bump.py lists the same paths: a change to any
-    # of them needs a version bump.
     fileset = lib.fileset.unions [
       ../../Cargo.toml
       ../../Cargo.lock
