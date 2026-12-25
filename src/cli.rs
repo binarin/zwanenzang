@@ -30,7 +30,7 @@ pub const INLINE_COMMENT_LIMIT: usize = 2048;
 #[derive(Debug, Parser)]
 #[command(
     name = "zwanenzang",
-    version = env!("ZWANENZANG_VERSION"),
+    version = crate::version::text(),
     about = "A small, local-first issue tracker"
 )]
 pub struct Cli {

@@ -1,4 +1,4 @@
-{ self, ... }:
+{ ... }:
 {
   perSystem =
     {
@@ -8,15 +8,12 @@
       ...
     }:
     {
-      packages.zwanenzang = pkgs.callPackage ./_packages/zwanenzang.nix {
-        rev = self.shortRev or null;
-        lastModifiedDate = self.lastModifiedDate or null;
-      };
+      packages.zwanenzang = pkgs.callPackage ./_packages/zwanenzang.nix { };
       packages.default = self'.packages.zwanenzang;
 
       # The integration tests in tests/; the package's build runs the unit
       # tests.
-      checks.zwanenzang = self'.packages.zwanenzang.overrideAttrs {
+      checks.zwanenzang = self'.packages.zwanenzang.unwrapped.overrideAttrs {
         cargoTestFlags = [
           "--test"
           "*"
@@ -42,7 +39,7 @@
           '';
 
       devShells.default = pkgs.mkShell {
-        inputsFrom = [ self'.packages.zwanenzang ];
+        inputsFrom = [ self'.packages.zwanenzang.unwrapped ];
         packages = with pkgs; [
           cargo
           rustc
