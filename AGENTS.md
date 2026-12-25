@@ -16,8 +16,11 @@ design decisions.
 - Commits are small and explain why. Design changes update the notes under
   `docs/design/` in the same change; open questions are answered there, not
   in chat.
-- The `[package] version` in `Cargo.toml` stays as it is; `--version`'s
-  commit and date identify a build.
+- `--version` prints `changeNumber` and `changeTimestamp` from
+  `version.nix`, not the commit. A change to the CLI's user-visible
+  behaviour or to the package's source fileset bumps both by hand, as the
+  file's header describes; CI checks the bump. The `[package] version` in
+  `Cargo.toml` stays as it is.
 
 ## This project's tracker
 

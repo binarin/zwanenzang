@@ -1,4 +1,4 @@
-{ self, ... }:
+{ ... }:
 {
   perSystem =
     {
@@ -8,15 +8,12 @@
       ...
     }:
     {
-      packages.zwanenzang = pkgs.callPackage ./_packages/zwanenzang.nix {
-        rev = self.shortRev or null;
-        lastModifiedDate = self.lastModifiedDate or null;
-      };
+      packages.zwanenzang = pkgs.callPackage ./_packages/zwanenzang.nix { };
       packages.default = self'.packages.zwanenzang;
 
       # The integration tests in tests/; the package's build runs the unit
       # tests.
-      checks.zwanenzang = self'.packages.zwanenzang.overrideAttrs {
+      checks.zwanenzang = self'.packages.zwanenzang.unwrapped.overrideAttrs {
         cargoTestFlags = [
           "--test"
           "*"
@@ -40,9 +37,22 @@
             python3 -I ${../scripts}/test_assign_identities.py ${lib.getExe self'.packages.zwanenzang}
             touch $out
           '';
+      # The pull-request version bump check, and that it names the package's fileset.
+      checks.check-version-bump =
+        pkgs.runCommand "zwanenzang-check-version-bump"
+          {
+            nativeBuildInputs = [
+              pkgs.python3
+              pkgs.git
+            ];
+          }
+          ''
+            python3 -I ${../scripts}/test_check_version_bump.py ${self'.packages.zwanenzang.unwrapped.src}
+            touch $out
+          '';
 
       devShells.default = pkgs.mkShell {
-        inputsFrom = [ self'.packages.zwanenzang ];
+        inputsFrom = [ self'.packages.zwanenzang.unwrapped ];
         packages = with pkgs; [
           cargo
           rustc

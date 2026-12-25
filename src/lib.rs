@@ -12,6 +12,7 @@
 //! - [`view`], [`lint`], [`cli`]: JSON output and the command line.
 //! - [`render`], [`org`]: the static HTML site and its Org renderer.
 //! - [`agent_hooks`]: agent instructions bundled from `docs/agent-hooks/`.
+//! - [`version`]: what `--version` prints.
 
 pub mod agent_hooks;
 pub mod batch;
@@ -37,6 +38,7 @@ pub mod state;
 pub mod store;
 pub mod sync;
 pub mod ulid;
+pub mod version;
 pub mod view;
 pub mod workflow;
 pub mod write;

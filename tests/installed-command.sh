@@ -3,7 +3,7 @@
 set -euo pipefail
 package=$1
 export REAL_GIT=$2
-# The exact line `--version` must print, e.g. `zwanenzang abc1234 2026-11-26`.
+# The exact line `--version` must print, e.g. `zwanenzang change 12 (2026-12-12T10:31:52Z)`.
 expected_version=$3
 for command in zz zwanenzang; do
     test -x "$package/bin/$command"

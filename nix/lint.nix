@@ -3,7 +3,7 @@
   perSystem =
     { pkgs, self', ... }:
     let
-      package = self'.packages.zwanenzang;
+      package = self'.packages.zwanenzang.unwrapped;
     in
     {
       # Formatting needs no dependencies, only the sources the package builds.
