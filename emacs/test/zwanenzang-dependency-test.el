@@ -2,12 +2,15 @@
 
 ;;; Commentary:
 
-;; Pure Org transition tests: no CLI, filesystem or network is needed.
+;; Pure Org transition tests: no CLI or network is needed.  The refile
+;; tests visit files in a disposable directory, because `org-refile'
+;; finds its target by file name.
 
 ;;; Code:
 
 (require 'ert)
 (require 'zwanenzang)
+(require 'zwanenzang-test-helpers)
 
 (defmacro zwanenzang-dependency-test--with-org (&rest body)
   "Run BODY in a scope with two prerequisites and one dependent."
@@ -537,6 +540,227 @@ RELATED is an alist of ticket id and related ids."
       (puthash (alist-get 'id summary) summary known))
     (should (equal (zwanenzang--related-displays '((related "C" "N" "A")) known)
                    '("ZZ-1" "ZZ-3")))))
+
+;;;; Epics and execution plans
+
+(defconst zwanenzang-dependency-test--epic-org
+  (concat "* Scope\n:PROPERTIES:\n:ZWANENZANG: tracker\n:END:\n"
+          "** TODO Epic A :PROJ:EPIC:\n:PROPERTIES:\n:ZWANENZANG_ID: EA\n:ZWANENZANG_NUMBER: ZZ-1\n:END:\n"
+          "*** TODO Ticket\n:PROPERTIES:\n:ZWANENZANG_ID: T\n:ZWANENZANG_NUMBER: ZZ-5\n:END:\n"
+          "**** TODO Child\n:PROPERTIES:\n:ZWANENZANG_ID: C\n:ZWANENZANG_NUMBER: ZZ-6\n:END:\n"
+          "*** TODO Second\n:PROPERTIES:\n:ZWANENZANG_ID: S\n:ZWANENZANG_NUMBER: ZZ-7\n:END:\n"
+          "*** Notes\n"
+          "** TODO Epic B :PROJ:EPIC:\n:PROPERTIES:\n:ZWANENZANG_ID: EB\n:ZWANENZANG_NUMBER: ZZ-2\n:END:\n"
+          "** TODO Draft epic :PROJ:EPIC:\n:PROPERTIES:\n:ZWANENZANG_ID: ED\n:END:\n"
+          "*** TODO Draft child\n:PROPERTIES:\n:ZWANENZANG_ID: D\n:ZWANENZANG_NUMBER: ZZ-8\n:END:\n"
+          "** TODO Plan :PROJ:CUR:\n:PROPERTIES:\n:ZWANENZANG_ID: P\n:ZWANENZANG_NUMBER: ZZ-3\n:END:\n"
+          "*** This week\n"
+          "** TODO Plan two :PROJ:CUR:\n:PROPERTIES:\n:ZWANENZANG_ID: Q\n:ZWANENZANG_NUMBER: ZZ-4\n:END:\n"
+          "** TODO Plain\n:PROPERTIES:\n:ZWANENZANG_ID: R\n:ZWANENZANG_NUMBER: ZZ-9\n:END:\n"
+          "* Elsewhere\n** Outside epic :PROJ:EPIC:\n:PROPERTIES:\n:ZWANENZANG_NUMBER: ZZ-1\n:END:\n"
+          "*** TODO Loose\n:PROPERTIES:\n:ZWANENZANG_ID: L\n:END:\n"
+          "** Outside plan :PROJ:CUR:\n")
+  "A scope with two epics, an unpublished epic, two plans and a plain
+ticket, then PROJ headings outside any scope.")
+
+(defmacro zwanenzang-dependency-test--with-epics (&rest body)
+  "Run BODY in a visited file holding `zwanenzang-dependency-test--epic-org'.
+`file' is its name.  The CLI must not be called."
+  (declare (indent 0) (debug t))
+  `(zwanenzang-test-with-dir dir
+     (let* ((file (expand-file-name "epics.org" dir))
+            (org-log-refile nil)
+            (org-refile-use-cache nil)
+            (org-bookmark-names-plist nil)
+            (zwanenzang--call (lambda (&rest _) (ert-fail "called the CLI")))
+            (buf (progn (with-temp-file file (insert zwanenzang-dependency-test--epic-org))
+                        (find-file-noselect file))))
+       (unwind-protect
+           (with-current-buffer buf
+             (ignore file)
+             ,@body)
+         (with-current-buffer buf (set-buffer-modified-p nil))
+         (kill-buffer buf)))))
+
+(defun zwanenzang-dependency-test--title-pos (title)
+  "The position of the heading titled TITLE."
+  (save-excursion
+    (goto-char (point-min))
+    (re-search-forward (format "^\\*+ \\(?:TODO \\)?%s\\(?: +:[^\n]*\\)?$" (regexp-quote title)))
+    (line-beginning-position)))
+
+(defun zwanenzang-dependency-test--refile (what target &optional arg)
+  "Refile the heading titled WHAT under the one titled TARGET, with prefix ARG."
+  (goto-char (zwanenzang-dependency-test--title-pos what))
+  (org-refile arg nil (list target buffer-file-name nil
+                            (zwanenzang-dependency-test--title-pos target))))
+
+(defun zwanenzang-dependency-test--related (id)
+  "The ZWANENZANG_RELATED of ticket ID."
+  (org-entry-get (org-find-property "ZWANENZANG_ID" id) "ZWANENZANG_RELATED"))
+
+(defun zwanenzang-dependency-test--parent (id)
+  "The title of the heading directly above ticket ID."
+  (save-excursion
+    (goto-char (org-find-property "ZWANENZANG_ID" id))
+    (org-up-heading-safe)
+    (org-get-heading t t t t)))
+
+(ert-deftest zwanenzang-refile-from-epic-into-plan-relates-the-moved-ticket ()
+  (zwanenzang-dependency-test--with-epics
+    (zwanenzang-dependency-test--refile "Ticket" "Plan")
+    (should (equal (zwanenzang-dependency-test--parent "T") "Plan"))
+    (should (equal (zwanenzang-dependency-test--related "T") "ZZ-1"))
+    ;; Only the moved heading: its child came along and stays unlinked.
+    (should (equal (zwanenzang-dependency-test--parent "C") "Ticket"))
+    (should-not (zwanenzang-dependency-test--related "C"))
+    (should-not (zwanenzang-dependency-test--related "EA"))
+    (should-not (zwanenzang-dependency-test--related "P"))
+    ;; A plain heading inside the plan counts as the plan.
+    (zwanenzang-dependency-test--refile "Second" "This week")
+    (should (equal (zwanenzang-dependency-test--parent "S") "This week"))
+    (should (equal (zwanenzang-dependency-test--related "S") "ZZ-1"))))
+
+(ert-deftest zwanenzang-refile-links-only-from-epic-to-plan ()
+  (zwanenzang-dependency-test--with-epics
+    ;; Plan to plan.
+    (zwanenzang-dependency-test--refile "Ticket" "Plan")
+    (zwanenzang-dependency-test--refile "Ticket" "Plan two")
+    (should (equal (zwanenzang-dependency-test--parent "T") "Plan two"))
+    (should (equal (zwanenzang-dependency-test--related "T") "ZZ-1"))
+    ;; Epic to epic, epic to a plain ticket, and a ticket with no project.
+    (zwanenzang-dependency-test--refile "Second" "Epic B")
+    (should-not (zwanenzang-dependency-test--related "S"))
+    (zwanenzang-dependency-test--refile "Second" "Plain")
+    (should-not (zwanenzang-dependency-test--related "S"))
+    (zwanenzang-dependency-test--refile "Second" "Plan")
+    (should-not (zwanenzang-dependency-test--related "S"))
+    ;; Plan back to the epic.
+    (zwanenzang-dependency-test--refile "Second" "Epic A")
+    (should-not (zwanenzang-dependency-test--related "S"))))
+
+(ert-deftest zwanenzang-refile-ignores-non-tickets-drafts-and-other-scopes ()
+  (zwanenzang-dependency-test--with-epics
+    ;; Not a ticket heading.
+    (zwanenzang-dependency-test--refile "Notes" "Plan")
+    (should (equal (org-entry-get (zwanenzang-dependency-test--title-pos "Notes")
+                                  "ZWANENZANG_RELATED")
+                   nil))
+    ;; An epic without a number cannot be linked.
+    (zwanenzang-dependency-test--refile "Draft child" "Plan")
+    (should (equal (zwanenzang-dependency-test--parent "D") "Plan"))
+    (should-not (zwanenzang-dependency-test--related "D"))
+    ;; Outside any scope, and out of the scope.
+    (zwanenzang-dependency-test--refile "Loose" "Outside plan")
+    (should-not (zwanenzang-dependency-test--related "L"))
+    (zwanenzang-dependency-test--refile "Ticket" "Outside plan")
+    (should (equal (zwanenzang-dependency-test--parent "T") "Outside plan"))
+    (should-not (zwanenzang-dependency-test--related "T"))
+    ;; Disabled.
+    (let ((zwanenzang-link-epic-on-refile nil))
+      (zwanenzang-dependency-test--refile "Second" "Plan"))
+    (should-not (zwanenzang-dependency-test--related "S"))))
+
+(ert-deftest zwanenzang-refile-tag-names-are-options ()
+  (zwanenzang-dependency-test--with-epics
+    (let ((zwanenzang-epic-tag "CUR")
+          (zwanenzang-plan-tag "EPIC"))
+      (zwanenzang-dependency-test--refile "Ticket" "Plan")
+      (should-not (zwanenzang-dependency-test--related "T"))
+      (zwanenzang-dependency-test--refile "Ticket" "Epic B")
+      (should (equal (zwanenzang-dependency-test--related "T") "ZZ-3")))))
+
+(ert-deftest zwanenzang-refile-copy-and-goto-add-no-link ()
+  (zwanenzang-dependency-test--with-epics
+    (let ((before (buffer-string)))
+      ;; C-u only visits the target.
+      (zwanenzang-dependency-test--refile "Ticket" "Plan" '(4))
+      (should (= (point) (zwanenzang-dependency-test--title-pos "Plan")))
+      (should (equal (buffer-string) before)))
+    ;; Copies, by `org-refile-copy' and by C-3.
+    (goto-char (zwanenzang-dependency-test--title-pos "Ticket"))
+    (cl-letf (((symbol-function 'org-refile-get-location)
+               (lambda (&rest _)
+                 (list "Plan" buffer-file-name nil
+                       (zwanenzang-dependency-test--title-pos "Plan")))))
+      (org-refile-copy))
+    (zwanenzang-dependency-test--refile "Second" "Plan" 3)
+    (should (= (length (org-map-entries t "ZWANENZANG_ID=\"T\"")) 2))
+    (should (= (length (org-map-entries t "ZWANENZANG_ID=\"S\"")) 2))
+    (should-not (string-match-p "ZWANENZANG_RELATED" (buffer-string)))))
+
+(ert-deftest zwanenzang-refile-region-links-each-top-heading ()
+  (zwanenzang-dependency-test--with-epics
+    (let ((transient-mark-mode t))
+      (goto-char (zwanenzang-dependency-test--title-pos "Ticket"))
+      (push-mark (zwanenzang-dependency-test--title-pos "Notes") t t)
+      (org-refile nil nil (list "Plan" buffer-file-name nil
+                                (zwanenzang-dependency-test--title-pos "Plan"))))
+    (should (equal (zwanenzang-dependency-test--parent "T") "Plan"))
+    (should (equal (zwanenzang-dependency-test--parent "S") "Plan"))
+    (should (equal (zwanenzang-dependency-test--related "T") "ZZ-1"))
+    (should (equal (zwanenzang-dependency-test--related "S") "ZZ-1"))
+    (should-not (zwanenzang-dependency-test--related "C"))
+    (should-not (zwanenzang-dependency-test--related "P"))
+    (should-not (zwanenzang-dependency-test--related "Q"))))
+
+(ert-deftest zwanenzang-refile-across-files-links-within-one-tracker-only ()
+  (zwanenzang-dependency-test--with-epics
+    (let* ((other (expand-file-name "other.org" (file-name-directory file)))
+           (obuf (progn (with-temp-file other
+                          (insert "* Other\n:PROPERTIES:\n:ZWANENZANG: elsewhere\n:END:\n"
+                                  "** TODO Other plan :PROJ:CUR:\n"))
+                        (find-file-noselect other))))
+      (unwind-protect
+          (progn
+            (goto-char (zwanenzang-dependency-test--title-pos "Ticket"))
+            (org-refile nil nil
+                        (list "Other plan" other nil
+                              (with-current-buffer obuf
+                                (zwanenzang-dependency-test--title-pos "Other plan"))))
+            (should-not (org-find-property "ZWANENZANG_ID" "T"))
+            (with-current-buffer obuf
+              (should (org-find-property "ZWANENZANG_ID" "T"))
+              (should-not (zwanenzang-dependency-test--related "T"))))
+        (with-current-buffer obuf (set-buffer-modified-p nil))
+        (kill-buffer obuf)))))
+
+(ert-deftest zwanenzang-refile-to-epic-moves-the-ticket-back ()
+  (zwanenzang-dependency-test--with-epics
+    (zwanenzang-dependency-test--refile "Ticket" "Plan")
+    ;; From the child's body: the command acts on the nearest ticket.
+    (goto-char (org-find-property "ZWANENZANG_ID" "T"))
+    (zwanenzang-dependency-test--choosing (ert-fail "prompted")
+      (zwanenzang-refile-to-epic))
+    (should (equal (zwanenzang-dependency-test--parent "T") "Epic A"))
+    (should (equal (zwanenzang-dependency-test--parent "C") "Ticket"))
+    (should (equal (zwanenzang-dependency-test--related "T") "ZZ-1"))))
+
+(ert-deftest zwanenzang-refile-to-epic-asks-among-several-epics ()
+  (zwanenzang-dependency-test--with-epics
+    (zwanenzang-dependency-test--refile "Ticket" "Plan")
+    (goto-char (org-find-property "ZWANENZANG_ID" "T"))
+    ;; A plan, a plain ticket and an unknown number are not epics.
+    (org-entry-put nil "ZWANENZANG_RELATED" "zz-0002 ZZ-1 ZZ-3 ZZ-9 ZZ-99")
+    (zwanenzang-dependency-test--choosing "ZZ-2 Epic B"
+      (zwanenzang-refile-to-epic)
+      (should (equal (all-completions "" table) '("ZZ-1 Epic A" "ZZ-2 Epic B"))))
+    (should (equal (zwanenzang-dependency-test--parent "T") "Epic B"))
+    (should (equal (zwanenzang-dependency-test--related "T")
+                   "zz-0002 ZZ-1 ZZ-3 ZZ-9 ZZ-99"))))
+
+(ert-deftest zwanenzang-refile-to-epic-without-epic-changes-nothing ()
+  (zwanenzang-dependency-test--with-epics
+    (goto-char (org-find-property "ZWANENZANG_ID" "R"))
+    (org-entry-put nil "ZWANENZANG_RELATED" "ZZ-3")
+    (let ((before (buffer-string))
+          (inhibit-message t))
+      (zwanenzang-dependency-test--choosing (ert-fail "prompted")
+        (should (equal (zwanenzang-refile-to-epic)
+                       "zwanenzang: ZZ-9 Plain has no related epic in this scope")))
+      (should (equal (buffer-string) before)))
+    (goto-char (zwanenzang-dependency-test--title-pos "Scope"))
+    (should-error (zwanenzang-refile-to-epic) :type 'user-error)))
 
 (provide 'zwanenzang-dependency-test)
 ;;; zwanenzang-dependency-test.el ends here

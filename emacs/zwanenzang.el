@@ -16,7 +16,9 @@
 ;;
 ;; Sync happens through explicit interactive commands.  A global Org blocker
 ;; hook checks manually entered ZWANENZANG_DEPENDS_ON properties inside scopes;
-;; it never calls the CLI.  There is no minor mode or timer.
+;; it never calls the CLI.  Refiling a ticket from an epic into a plan
+;; relates it to the epic, through advice on `org-refile'.  There is no
+;; minor mode or timer.
 ;;
 ;; The design is in docs/design/03-org-client.md and the CLI contract in
 ;; docs/agent-hooks/cli-json/ of the zwanenzang repository.
@@ -28,6 +30,7 @@
 (require 'org-element)
 (require 'org-fold)
 (require 'org-id)
+(require 'org-refile)
 (require 'org-src)
 (require 'parse-time)
 (require 'subr-x)
@@ -4558,6 +4561,188 @@ pulls the scope."
        (zwanenzang--send-plan plan dir outcome)
        (zwanenzang--pull-into outcome root)))
     (zwanenzang--report-outcome "unarchived in" root outcome)))
+
+;;;; Epics and execution plans
+
+;; An epic is a ticket tagged PROJ and `zwanenzang-epic-tag', an execution
+;; plan one tagged PROJ and `zwanenzang-plan-tag'.  Refiling a ticket from
+;; an epic into a plan relates it to the epic, so it can find its way back.
+;;
+;; `org-after-refile-insert-hook' runs at the new location, and Org gives
+;; it nothing about the old one.  Advice around `org-refile' therefore
+;; records, before the move, the scope and the epic the moved headings
+;; are under; the hook reads that record.  A copy runs the hook too, with
+;; `org-refile-keep' set.
+
+(defcustom zwanenzang-epic-tag "EPIC"
+  "The tag that, with `zwanenzang-proj-tag', makes a ticket an epic."
+  :type 'string)
+
+(defcustom zwanenzang-plan-tag "CUR"
+  "The tag that, with `zwanenzang-proj-tag', makes a ticket an execution plan."
+  :type 'string)
+
+(defcustom zwanenzang-link-epic-on-refile t
+  "Relate a ticket refiled from an epic into a plan to that epic.
+The link goes into the ticket's ZWANENZANG_RELATED; the next push sends
+it.  See `zwanenzang-refile-to-epic' for the way back."
+  :type 'boolean)
+
+(defvar zwanenzang--refile-source nil
+  "What the `org-refile' in progress moves out of an epic, or nil.
+A list (LOCATION EPIC COUNT): the scope's tracker location, the epic's
+number and how many sibling headings the refile moves.")
+
+(defun zwanenzang--refile-context ()
+  "The scope and the nearest project above the heading at point, or nil.
+Return (LOCATION . PROJ): the tracker location of the scope containing
+the heading and the position of the nearest heading above it, below the
+scope root, tagged `zwanenzang-proj-tag', or nil when there is none.
+Return nil outside a scope and on a scope root."
+  (when (and (derived-mode-p 'org-mode) (not zwanenzang--document)
+             (not (bound-and-true-p org-src-mode)))
+    (org-with-wide-buffer
+     (unless (org-before-first-heading-p)
+       (org-back-to-heading t)
+       (let ((root (ignore-errors (zwanenzang--scope-root))))
+         (when (and root (/= root (point)))
+           (let (proj)
+             (while (and (not proj) (org-up-heading-safe) (> (point) root))
+               (when (member zwanenzang-proj-tag (org-get-tags nil t))
+                 (setq proj (point))))
+             (cons (expand-file-name
+                    (zwanenzang--scope-location (org-entry-get root "ZWANENZANG")))
+                   proj))))))))
+
+(defun zwanenzang--tagged-p (pos tag)
+  "Whether the heading at POS has TAG and `zwanenzang-proj-tag' itself."
+  (let ((tags (org-get-tags pos t)))
+    (and (member zwanenzang-proj-tag tags) (member tag tags) t)))
+
+(defun zwanenzang--refile-moved-count ()
+  "How many sibling headings `org-refile' at point moves, or nil.
+Without an active region that is 1; with one, the headings at the
+region's top level, or nil when the region does not start at a
+heading, which Org may then turn into one."
+  (if (not (org-region-active-p))
+      1
+    (save-excursion
+      (let ((end (region-end)))
+        (goto-char (region-beginning))
+        (forward-line 0)
+        (when (org-at-heading-p)
+          (let ((level (org-outline-level))
+                (count 0))
+            (while (< (point) end)
+              (when (<= (org-outline-level) level)
+                (cl-incf count))
+              (outline-next-heading))
+            count))))))
+
+(defun zwanenzang--refile-record ()
+  "The `zwanenzang--refile-source' record for `org-refile' at point."
+  (when-let* ((count (zwanenzang--refile-moved-count))
+              (context (save-excursion
+                         (when (org-region-active-p)
+                           (goto-char (region-beginning)))
+                         (zwanenzang--refile-context)))
+              (proj (cdr context))
+              ((zwanenzang--tagged-p proj zwanenzang-epic-tag))
+              (number (org-entry-get proj "ZWANENZANG_NUMBER")))
+    (list (car context) number count)))
+
+(defun zwanenzang--org-refile (original &rest args)
+  "Run ORIGINAL with ARGS, recording the epic the moved headings leave."
+  (let ((zwanenzang--refile-source
+         (and zwanenzang-link-epic-on-refile
+              (not org-refile-keep)
+              (not (equal (car args) 3))
+              (derived-mode-p 'org-mode)
+              (ignore-errors (zwanenzang--refile-record)))))
+    (apply original args)))
+
+(advice-add 'org-refile :around #'zwanenzang--org-refile)
+
+(defun zwanenzang--refile-link-epic ()
+  "Relate the headings just refiled into a plan to the epic they left.
+Run by `org-after-refile-insert-hook' with point at the first refiled
+heading.  Only ticket headings at the top of the moved text are linked,
+not their children, and only when they stay in the same tracker's scope.
+An error is reported and does not stop the refile."
+  (when-let* ((source zwanenzang--refile-source))
+    (setq zwanenzang--refile-source nil)
+    (unless org-refile-keep
+      (pcase-let ((`(,location ,epic ,count) source))
+        (with-demoted-errors "zwanenzang: epic link after refile: %S"
+          (org-with-wide-buffer
+           (org-back-to-heading t)
+           (let* ((target (zwanenzang--refile-context))
+                  (plan (cdr target)))
+             (when (and plan
+                        (equal (car target) location)
+                        (zwanenzang--tagged-p plan zwanenzang-plan-tag)
+                        (not (equal (zwanenzang--ticket-ref-normalize epic)
+                                    (let ((own (org-entry-get plan "ZWANENZANG_NUMBER")))
+                                      (and own (zwanenzang--ticket-ref-normalize own))))))
+               (while (> count 0)
+                 (when (org-entry-get nil "ZWANENZANG_ID")
+                   (zwanenzang-add-related-ref (point) epic))
+                 (setq count (if (org-get-next-sibling) (1- count) 0)))))))))))
+
+(add-hook 'org-after-refile-insert-hook #'zwanenzang--refile-link-epic)
+
+(defun zwanenzang--related-epics (root heading)
+  "The epics in ROOT's scope that the ticket at HEADING is related to.
+Return an alist of (\"NUMBER Title\" . MARKER), in buffer order: the
+headings of the scope, not of scopes nested in it, whose number is in
+HEADING's ZWANENZANG_RELATED and that are tagged as epics."
+  (org-with-wide-buffer
+   (goto-char heading)
+   (let ((refs (zwanenzang--related-refs))
+         epics)
+     (when refs
+       (goto-char root)
+       (org-map-entries
+        (lambda ()
+          (let ((number (org-entry-get nil "ZWANENZANG_NUMBER")))
+            (when (and number
+                       (member (zwanenzang--ticket-ref-normalize number) refs)
+                       (zwanenzang--tagged-p (point) zwanenzang-epic-tag)
+                       (= (zwanenzang--scope-root) root))
+              (push (cons (format "%s %s" (zwanenzang--ticket-ref-normalize number)
+                                  (org-get-heading t t t t))
+                          (point-marker))
+                    epics))))
+        nil 'tree))
+     (nreverse epics))))
+
+;;;###autoload
+(defun zwanenzang-refile-to-epic ()
+  "Refile the ticket at point under one of its related epics.
+The nearest ticket heading at or above point moves under a heading of
+the scope, in this buffer, whose number is in its ZWANENZANG_RELATED
+and that is tagged `zwanenzang-proj-tag' and `zwanenzang-epic-tag'.
+With several such epics, asks which; with none, says so and does
+nothing.  The related link stays."
+  (interactive)
+  (let* ((root (zwanenzang--root-at-point))
+         (heading (org-with-wide-buffer (zwanenzang--ticket-heading-at-point root)))
+         (label (org-with-wide-buffer (goto-char heading) (zwanenzang--heading-label)))
+         (epics (zwanenzang--related-epics root heading)))
+    (if (null epics)
+        (message "zwanenzang: %s has no related epic in this scope" label)
+      (unless buffer-file-name
+        (user-error "zwanenzang: refiling needs a buffer visiting a file"))
+      (let ((epic (if (cdr epics)
+                      (assoc (car (zwanenzang--dependency-read
+                                   "Refile to epic: "
+                                   (mapcar (lambda (e) (list (car e))) epics)))
+                             epics)
+                    (car epics))))
+        (deactivate-mark)
+        (goto-char heading)
+        (org-refile nil nil (list (car epic) buffer-file-name nil
+                                  (marker-position (cdr epic))))))))
 
 ;;;; Links
 
