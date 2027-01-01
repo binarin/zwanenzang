@@ -1,0 +1,26 @@
+---
+# Starts swan-lake-common's update-zwanenzang.yaml, which refreshes the merge
+# request that moves it to the newest commit here.
+#
+# The job has a token that may write, so it checks out nothing: swl comes from
+# swan-lake-common's master.
+name: Update swan-lake-common
+"on":
+  push:
+    branches:
+      - master
+# A group per push: by default the next push would cancel this run.
+concurrency:
+  group: update-common-${{ github.sha }}
+  cancel-in-progress: false
+jobs:
+  start:
+    name: start update-zwanenzang
+    runs-on: native
+    timeout-minutes: 60
+    steps:
+      # The log is public: do not set SWL_LOG.
+      - env:
+          SWL_FORGE_TOKEN: ${{ secrets.LANDING_BOT_TOKEN }}
+        # --refresh: nix otherwise reuses a master up to an hour old.
+        run: nix run --refresh "git+$GITHUB_SERVER_URL/binarin/swan-lake-common?ref=master&shallow=1#swl" -- ci start-updates swan-lake-common
