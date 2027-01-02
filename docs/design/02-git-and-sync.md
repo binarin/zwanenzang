@@ -173,7 +173,7 @@ alias. A tracker's checkout is therefore always its own repository work tree
 and never a subdirectory of a project checkout, but the tracker's history may
 share a repository with other branches: `init` publishes independent orphan
 history on a locator-selected branch of any existing remote, project history
-untouched and unmixing. zwanenzang's own tracker is `zwanenzang-tracker`,
+untouched and unmixing. zwanenzang's own tracker is
 private on the forge, while the implementation repository mirrors to GitHub.
 
 ## Rendered view for the forge

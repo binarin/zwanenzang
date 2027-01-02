@@ -9,8 +9,8 @@ design decisions.
 
 - `master` is integrated through pull requests on the forge
   (`forgejo.lynx-lizard.ts.net/binarin/zwanenzang`). It mirrors to GitHub, so
-  nothing private goes in this repository. This project's own tracker data is
-  in the separate private repository `zwanenzang-tracker`.
+  nothing private goes in this repository. This project's tickets are in a
+  separate private tracker.
 - Rust, stable toolchain from nixpkgs. Shell out to the `git` binary; no git
   library crate.
 - Commits are small and explain why. Design changes update the notes under
@@ -24,12 +24,14 @@ design decisions.
 
 ## This project's tracker
 
-This project's tracker is `zwanenzang-tracker` on the forge
-(`https://forgejo.lynx-lizard.ts.net/binarin/zwanenzang-tracker`). How to use
-it, including statuses, workflow tags, the `brief` handoff and how to advance
-a ticket, is in [docs/agent-hooks](docs/agent-hooks/overview.md), the same
-text `zz agent-hooks show-document overview` prints; this project adds
-nothing to it.
+This project's tracker is `swan-lake-tracker` on the forge
+(`https://forgejo.lynx-lizard.ts.net/binarin/swan-lake-tracker`); its tickets
+are `SL-N`. Older `ZZ-N` tickets are in the read-only archive
+`zwanenzang-tracker`. How to use it, including statuses, workflow tags, the
+`brief` handoff and how to advance a ticket, is in
+[docs/agent-hooks](docs/agent-hooks/overview.md), the same text
+`zz agent-hooks show-document overview` prints; this project adds nothing to
+it.
 
 Private ticket details and handoffs stay in the private tracker, never in
 this repository.

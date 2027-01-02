@@ -19,7 +19,7 @@ Tracking only. Development process, review stages and authority rules belong
 to the projects that use it, not here.
 
 Design notes live in [docs/design](docs/design/00-overview.md). This project's
-own tracker is a separate private repository, `zwanenzang-tracker`.
+own tracker is a separate private repository.
 
 Implementation language: Rust for the CLI, Emacs Lisp for the Org client
 in [emacs](emacs/). Distribution: nix flake.
