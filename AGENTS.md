@@ -26,10 +26,9 @@ design decisions.
 
 This project's tracker is `swan-lake-tracker` on the forge
 (`https://forgejo.lynx-lizard.ts.net/binarin/swan-lake-tracker`); its tickets
-are `SL-N`. The older `ZZ-N` tickets stay in `zwanenzang-tracker`, now a
-read-only archive. How to use
-it, including statuses, workflow tags, the `brief` handoff and how to advance
-a ticket, is in [docs/agent-hooks](docs/agent-hooks/overview.md), the same
+are `SL-N`. Older `ZZ-N` tickets are in the read-only archive
+`zwanenzang-tracker`. How to use it, including statuses, workflow tags, the
+`brief` handoff and how to advance a ticket, is in [docs/agent-hooks](docs/agent-hooks/overview.md), the same
 text `zz agent-hooks show-document overview` prints; this project adds
 nothing to it.
 
